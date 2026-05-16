@@ -1,0 +1,22 @@
+[31mERRO[0m[2026-05-08 02:25:16] list objects error : GET https://quantsociety-cold-data-1425188104.cos.ap-hongkong.myqcloud.com/?delimiter=/&encoding-type=url&max-keys=1000&prefix=options/: 403 AccessDenied(Message: Access Denied., RequestId: NjlmY2Q5MGNfYzZiNjNlMDlfOTQ2ZF83ZGU2OGZh, TraceId: OGVmYzZiMmQzYjA2OWNhODk0NTRkMTBiOWVmMDAxODc0OWRkZjk0ZDM1NmI1M2E2MTRlY2MzZDhmNmI5MWI1OTBjYzE2MjAxN2M1MzJiOTdkZjMxMDVlYTZjN2FiMmI0MDBjNjhkZWJjMjQwNmJiZTViMjhmM2QwOTUzMGFiMzY=) 
+[36mINFO[0m[2026-05-08 02:33:08] Upload /srv/quant/research/options/data/tmp/cos_write_test.txt to cos://qs-cold/options/staging/cos_write_test.txt start 
+[36mINFO[0m[2026-05-08 02:33:08] Upload /srv/quant/research/options/data/tmp/cos_write_test.txt to cos://qs-cold/options/staging/cos_write_test.txt Succeed: Total num: 1, size: 41 Byte (41.00 B). OK num: 1(upload 1 files). 
+[36mINFO[0m[2026-05-08 02:34:00] Download cos://qs-cold/options/staging/cos_write_test.txt to /srv/quant/research/options/data/tmp/cos_read_test.txt start 
+[36mINFO[0m[2026-05-08 02:34:00] Download cos://qs-cold/options/staging/cos_write_test.txt to /srv/quant/research/options/data/tmp/cos_read_test.txt Succeed: Total num: 1, size: 41 Byte (41.00 B). OK num: 1(download 1 objects). 
+[36mINFO[0m[2026-05-08 02:34:18] Start Delete object cos://qs-cold/options/staging/cos_write_test.txt 
+[36mINFO[0m[2026-05-08 02:34:18] Are you sure you want to Delete object cos://qs-cold/options/staging/cos_write_test.txt? (y/n) 
+[36mINFO[0m[2026-05-08 02:34:20] Delete object cos://qs-cold/options/staging/cos_write_test.txt successfully! 
+[36mINFO[0m[2026-05-08 02:34:20] Delete object cos://qs-cold/options/staging/cos_write_test.txt Completed 
+[36mINFO[0m[2026-05-12 09:51:20] Upload /srv/quant/research/options/data/tmp/databento/tbbo/ to cos://qs-cold/options/raw/databento/tbbo/ start 
+[31mERRO[0m[2026-05-12 09:51:20] localPath:/srv/quant/research/options/data/tmp/databento/tbbo/ is dir, please use --recursive option 
+[36mINFO[0m[2026-05-12 09:52:23] Upload /srv/quant/research/options/data/tmp/databento/tbbo/ to cos://qs-cold/options/raw/databento/tbbo/ start 
+[36mINFO[0m[2026-05-12 09:52:50] Upload /srv/quant/research/options/data/tmp/databento/tbbo/ to cos://qs-cold/options/raw/databento/tbbo/ Succeed: Total num: 1776, size: 414,014,351 Byte (394.83 MB). OK num: 1776(upload 1744 files, 32 directories). 
+[36mINFO[0m[2026-05-12 09:54:10] Upload /srv/quant/research/options/data/tmp/databento/mbp-1/ to cos://qs-cold/options/raw/databento/mbp-1/ start 
+[36mINFO[0m[2026-05-12 09:57:41] Upload /srv/quant/research/options/data/tmp/databento/mbp-1/ to cos://qs-cold/options/raw/databento/mbp-1/ Succeed: Total num: 176, size: 31,916,989,804 Byte (29.73 GB). OK num: 176(upload 170 files, 6 directories). 
+[31mERRO[0m[2026-05-13 09:55:23] list objects error : GET https://quantsociety-cold-data-1425188104.cos.ap-hongkong.myqcloud.com/?delimiter=/&encoding-type=url&max-keys=1000: 403 AccessDenied(Message: Access Denied., RequestId: NmEwM2RhMGJfZjAzNDUxMGJfZjgxYV9kNzc4YWNl, TraceId: OGVmYzZiMmQzYjA2OWNhODk0NTRkMTBiOWVmMDAxODc0OWRkZjk0ZDM1NmI1M2E2MTRlY2MzZDhmNmI5MWI1OTBjYzE2MjAxN2M1MzJiOTdkZjMxMDVlYTZjN2FiMmI0MDBjNjhkZWJjMjQwNmJiZTViMjhmM2QwOTUzMGFiMzY=) 
+[36mINFO[0m[2026-05-13 10:58:37] Upload /srv/quant/research/options/data/tmp/massive/raw_massive_data to cos://qs-cold/options/raw/raw_massive_data/ start 
+[36mINFO[0m[2026-05-13 11:09:43] Upload /srv/quant/research/options/data/tmp/massive/raw_massive_data to cos://qs-cold/options/raw/raw_massive_data/ Succeed: Total num: 17, size: 87,898,672,057 Byte (81.86 GB). OK num: 17(upload 14 files, 3 directories). 
+[36mINFO[0m[2026-05-13 18:47:34] Upload /srv/quant/research/options/data/tmp/massive/raw_massive_data to cos://qs-cold/options/raw/raw_massive_data/ start 
+[31mERRO[0m[2026-05-13 18:47:34] Failed to create process log dir: mkdir coscli_output/20260513_184734: no space left on device 
+[31mERRO[0m[2026-05-13 18:47:34] Failed to create process log file:open coscli_output/20260513_184734/process.log: no such file or directory 
+[31m
