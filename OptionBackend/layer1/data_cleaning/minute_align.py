@@ -1,0 +1,379 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+from tqdm import tqdm
+
+
+class MinuteDataAligner:
+    OHLCV_FFILL_COLUMNS = ("open", "high", "low", "close")
+    OHLCV_ZERO_COLUMNS = ("volume",)
+    OHLCV_INT_COLUMNS = ("rtype", "publisher_id", "volume")
+
+    TBBO_FFILL_COLUMNS = (
+        "trade_price_open",
+        "trade_price_high",
+        "trade_price_low",
+        "trade_price_close",
+        "bid_px_open",
+        "bid_px_high",
+        "bid_px_low",
+        "bid_px_close",
+        "ask_px_open",
+        "ask_px_high",
+        "ask_px_low",
+        "ask_px_close",
+        "bid_sz_last",
+        "ask_sz_last",
+        "bid_ct_last",
+        "ask_ct_last",
+        "mid_px_open",
+        "mid_px_high",
+        "mid_px_low",
+        "mid_px_close",
+        "spread_px_open",
+        "spread_px_high",
+        "spread_px_low",
+        "spread_px_close",
+    )
+    TBBO_ZERO_COLUMNS = (
+        "trade_count",
+        "trade_size_sum",
+        "trade_size_max",
+        "trade_notional_sum",
+        "sell_aggressor_count",
+        "buy_aggressor_count",
+        "unknown_aggressor_count",
+    )
+    TBBO_INT_COLUMNS = (
+        "publisher_id",
+        "sequence_first",
+        "sequence_last",
+        "trade_count",
+        "trade_size_sum",
+        "trade_size_max",
+        "bid_sz_last",
+        "ask_sz_last",
+        "bid_ct_last",
+        "ask_ct_last",
+        "sell_aggressor_count",
+        "buy_aggressor_count",
+        "unknown_aggressor_count",
+    )
+    STATIC_COLUMNS = (
+        "symbol",
+        "publisher_id",
+        "leaf_name",
+        "file_date",
+        "rtype",
+        "source_file",
+        "source_job_id",
+        "source_schema",
+    )
+
+    def __init__(
+        self,
+        *,
+        cleaned_root: Path,
+        leaf_names: tuple[str, ...],
+        source_schemas: tuple[str, ...],
+        aligned_schema_dirs: dict[str, str],
+    ):
+        self.cleaned_root = Path(cleaned_root)
+        self.leaf_names = leaf_names
+        self.source_schemas = source_schemas
+        self.aligned_schema_dirs = aligned_schema_dirs
+
+    def describe_fill_scheme(self) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {
+                    "schema": "ohlcv-1m",
+                    "fill_type": "ffill",
+                    "columns": ", ".join(self.OHLCV_FFILL_COLUMNS),
+                    "note": "分钟价格栏位沿 instrument_id 前向填充",
+                },
+                {
+                    "schema": "ohlcv-1m",
+                    "fill_type": "zero",
+                    "columns": ", ".join(self.OHLCV_ZERO_COLUMNS),
+                    "note": "成交量类字段无成交时填 0",
+                },
+                {
+                    "schema": "tbbo_1m",
+                    "fill_type": "ffill",
+                    "columns": ", ".join(self.TBBO_FFILL_COLUMNS),
+                    "note": "报价快照与分钟成交价类字段沿 instrument_id 前向填充",
+                },
+                {
+                    "schema": "tbbo_1m",
+                    "fill_type": "zero",
+                    "columns": ", ".join(self.TBBO_ZERO_COLUMNS),
+                    "note": "成交笔数、数量、notional 与 aggressor count 无成交时填 0",
+                },
+                {
+                    "schema": "all",
+                    "fill_type": "keep_na",
+                    "columns": "ts_event_first, ts_event_last, ts_recv_first, ts_recv_last, sequence_first, sequence_last",
+                    "note": "这些字段代表原始事件边界，新增分钟不虚构值",
+                },
+            ]
+        )
+
+    def source_path(self, leaf_name: str, schema_name: str, file_date: str) -> Path:
+        return self.cleaned_root / leaf_name / schema_name / f"{file_date}.parquet"
+
+    def output_path(self, leaf_name: str, schema_name: str, file_date: str) -> Path:
+        output_dir = self.cleaned_root / leaf_name / self.aligned_schema_dirs[schema_name]
+        output_dir.mkdir(parents=True, exist_ok=True)
+        return output_dir / f"{file_date}.parquet"
+
+    def output_has_required_columns(self, output_path: Path, schema_name: str) -> bool:
+        try:
+            output_df = pd.read_parquet(output_path)
+        except Exception:
+            return False
+
+        required_columns = {"instrument_id", "datetime"}
+        if schema_name == "ohlcv-1m":
+            required_columns.update({"open", "high", "low", "close", "volume"})
+        else:
+            required_columns.update({"bid_px_close", "ask_px_close", "mid_px_close", "trade_count"})
+
+        return required_columns.issubset(output_df.columns)
+
+    def should_rebuild_output(self, leaf_name: str, schema_name: str, file_date: str, output_path: Path) -> bool:
+        if not output_path.exists():
+            return True
+
+        source_path = self.source_path(leaf_name, schema_name, file_date)
+        if source_path.exists() and source_path.stat().st_mtime > output_path.stat().st_mtime:
+            return True
+
+        return not self.output_has_required_columns(output_path, schema_name)
+
+    def available_dates(self, leaf_name: str) -> list[str]:
+        date_set: set[str] = set()
+        for schema_name in self.source_schemas:
+            schema_dir = self.cleaned_root / leaf_name / schema_name
+            if schema_dir.exists():
+                date_set.update(path.stem for path in schema_dir.glob("*.parquet"))
+        return sorted(date_set)
+
+    def read_schema(self, leaf_name: str, schema_name: str, file_date: str) -> pd.DataFrame:
+        path = self.source_path(leaf_name, schema_name, file_date)
+        if not path.exists():
+            return pd.DataFrame(columns=["instrument_id", "datetime"])
+
+        frame = pd.read_parquet(path).copy()
+        rename_map = {"ts_event": "datetime", "ts_minute": "datetime"}
+        available_rename_map = {key: value for key, value in rename_map.items() if key in frame.columns}
+        frame = frame.rename(columns=available_rename_map)
+        if "datetime" not in frame.columns or "instrument_id" not in frame.columns:
+            return pd.DataFrame(columns=["instrument_id", "datetime"])
+
+        frame["datetime"] = pd.to_datetime(frame["datetime"], utc=True)
+        frame["instrument_id"] = pd.to_numeric(frame["instrument_id"], errors="coerce").astype("Int64")
+        frame = frame.dropna(subset=["instrument_id", "datetime"])
+        frame = frame.sort_values(["instrument_id", "datetime"], kind="stable")
+        frame = frame.drop_duplicates(subset=["instrument_id", "datetime"], keep="last")
+        return frame.reset_index(drop=True)
+
+    def build_static_lookup(self, frames: list[pd.DataFrame]) -> pd.DataFrame:
+        available_frames = [frame for frame in frames if not frame.empty]
+        if not available_frames:
+            return pd.DataFrame(columns=["instrument_id", *self.STATIC_COLUMNS])
+
+        static_parts: list[pd.DataFrame] = []
+        for frame in available_frames:
+            static_columns = [column for column in self.STATIC_COLUMNS if column in frame.columns]
+            if not static_columns:
+                continue
+            part = (
+                frame.loc[:, ["instrument_id", *static_columns]]
+                .sort_values("instrument_id", kind="stable")
+                .groupby("instrument_id", as_index=False, sort=False)
+                .last()
+            )
+            static_parts.append(part)
+
+        if not static_parts:
+            return pd.DataFrame(columns=["instrument_id", *self.STATIC_COLUMNS])
+
+        static_lookup = pd.concat(static_parts, ignore_index=True, sort=False)
+        static_lookup = (
+            static_lookup.sort_values("instrument_id", kind="stable")
+            .groupby("instrument_id", as_index=False, sort=False)
+            .last()
+        )
+        return static_lookup
+
+    def build_daily_grid(self, ohlcv: pd.DataFrame, tbbo: pd.DataFrame) -> pd.MultiIndex:
+        datetime_arrays = [
+            frame["datetime"]
+            for frame in (ohlcv, tbbo)
+            if not frame.empty and "datetime" in frame.columns
+        ]
+        instrument_arrays = [
+            frame["instrument_id"]
+            for frame in (ohlcv, tbbo)
+            if not frame.empty and "instrument_id" in frame.columns
+        ]
+        if not datetime_arrays or not instrument_arrays:
+            return pd.MultiIndex.from_arrays([[], []], names=["instrument_id", "datetime"])
+
+        datetime_index = pd.Index(datetime_arrays[0]).unique()
+        for series in datetime_arrays[1:]:
+            datetime_index = datetime_index.union(pd.Index(series).unique())
+        datetime_index = datetime_index.sort_values()
+
+        instrument_index = pd.Index(instrument_arrays[0]).unique()
+        for series in instrument_arrays[1:]:
+            instrument_index = instrument_index.union(pd.Index(series).unique())
+        instrument_index = instrument_index.sort_values()
+
+        return pd.MultiIndex.from_product([instrument_index, datetime_index], names=["instrument_id", "datetime"])
+
+    def align_schema_frame(
+        self,
+        frame: pd.DataFrame,
+        *,
+        schema_name: str,
+        grid: pd.MultiIndex,
+        static_lookup: pd.DataFrame,
+        leaf_name: str,
+        file_date: str,
+    ) -> pd.DataFrame:
+        if grid.empty:
+            return pd.DataFrame(columns=["instrument_id", "datetime"])
+
+        static_columns = [column for column in self.STATIC_COLUMNS if column in frame.columns]
+        payload = frame.drop(columns=static_columns, errors="ignore")
+        aligned = payload.set_index(["instrument_id", "datetime"]).reindex(grid).reset_index()
+
+        if not static_lookup.empty:
+            aligned = aligned.merge(static_lookup, on="instrument_id", how="left")
+
+        aligned["leaf_name"] = leaf_name
+        aligned["file_date"] = file_date
+        aligned["source_schema"] = schema_name
+
+        if schema_name == "ohlcv-1m":
+            ffill_columns = [column for column in self.OHLCV_FFILL_COLUMNS if column in aligned.columns]
+            zero_columns = [column for column in self.OHLCV_ZERO_COLUMNS if column in aligned.columns]
+            int_columns = [column for column in self.OHLCV_INT_COLUMNS if column in aligned.columns]
+        else:
+            ffill_columns = [column for column in self.TBBO_FFILL_COLUMNS if column in aligned.columns]
+            zero_columns = [column for column in self.TBBO_ZERO_COLUMNS if column in aligned.columns]
+            int_columns = [column for column in self.TBBO_INT_COLUMNS if column in aligned.columns]
+
+        if ffill_columns:
+            aligned[ffill_columns] = aligned.groupby("instrument_id", sort=False)[ffill_columns].ffill()
+        for column in zero_columns:
+            aligned[column] = aligned[column].fillna(0)
+        for column in int_columns:
+            aligned[column] = pd.to_numeric(aligned[column], errors="coerce").astype("Int64")
+
+        ordered_columns = [
+            "instrument_id",
+            "datetime",
+            *[column for column in self.STATIC_COLUMNS if column in aligned.columns],
+        ]
+        remaining_columns = [column for column in aligned.columns if column not in ordered_columns]
+        return aligned.loc[:, ordered_columns + remaining_columns].sort_values(["datetime", "instrument_id"], kind="stable").reset_index(drop=True)
+
+    def build_aligned_data(
+        self,
+        *,
+        overwrite: bool = False,
+        limit_dates: int | None = None,
+        target_dates: set[str] | None = None,
+    ) -> pd.DataFrame:
+        records: list[dict[str, object]] = []
+        for leaf_name in self.leaf_names:
+            file_dates = self.available_dates(leaf_name)
+            if target_dates is not None:
+                file_dates = [file_date for file_date in file_dates if file_date in target_dates]
+            if limit_dates is not None:
+                file_dates = file_dates[:limit_dates]
+
+            progress = tqdm(file_dates, desc=f"Align 1m data {leaf_name}", unit="date")
+            for file_date in progress:
+                ohlcv_path = self.output_path(leaf_name, "ohlcv-1m", file_date)
+                tbbo_path = self.output_path(leaf_name, "tbbo_1m", file_date)
+                if (
+                    not overwrite
+                    and not self.should_rebuild_output(leaf_name, "ohlcv-1m", file_date, ohlcv_path)
+                    and not self.should_rebuild_output(leaf_name, "tbbo_1m", file_date, tbbo_path)
+                ):
+                    records.append(
+                        {
+                            "leaf_name": leaf_name,
+                            "file_date": file_date,
+                            "aligned_keys": None,
+                            "instrument_count": None,
+                            "ohlcv_rows": None,
+                            "tbbo_rows": None,
+                            "skipped": True,
+                        }
+                    )
+                    continue
+
+                ohlcv = self.read_schema(leaf_name, "ohlcv-1m", file_date)
+                tbbo = self.read_schema(leaf_name, "tbbo_1m", file_date)
+                grid = self.build_daily_grid(ohlcv, tbbo)
+                if grid.empty:
+                    records.append(
+                        {
+                            "leaf_name": leaf_name,
+                            "file_date": file_date,
+                            "aligned_keys": 0,
+                            "instrument_count": 0,
+                            "ohlcv_rows": 0,
+                            "tbbo_rows": 0,
+                            "skipped": False,
+                        }
+                    )
+                    continue
+
+                static_lookup = self.build_static_lookup([ohlcv, tbbo])
+                aligned_ohlcv = self.align_schema_frame(
+                    ohlcv,
+                    schema_name="ohlcv-1m",
+                    grid=grid,
+                    static_lookup=static_lookup,
+                    leaf_name=leaf_name,
+                    file_date=file_date,
+                )
+                aligned_tbbo = self.align_schema_frame(
+                    tbbo,
+                    schema_name="tbbo_1m",
+                    grid=grid,
+                    static_lookup=static_lookup,
+                    leaf_name=leaf_name,
+                    file_date=file_date,
+                )
+
+                aligned_ohlcv.to_parquet(ohlcv_path, index=False)
+                aligned_tbbo.to_parquet(tbbo_path, index=False)
+                records.append(
+                    {
+                        "leaf_name": leaf_name,
+                        "file_date": file_date,
+                        "aligned_keys": int(grid.get_level_values("datetime").nunique()),
+                        "instrument_count": int(grid.get_level_values("instrument_id").nunique()),
+                        "ohlcv_rows": int(len(aligned_ohlcv)),
+                        "tbbo_rows": int(len(aligned_tbbo)),
+                        "skipped": False,
+                    }
+                )
+                progress.set_postfix(
+                    keys=records[-1]["aligned_keys"],
+                    instruments=records[-1]["instrument_count"],
+                    refresh=False,
+                )
+
+            progress.close()
+
+        return pd.DataFrame(records)

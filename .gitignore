@@ -4,3 +4,9 @@ results/private/elzie_workspace/gc_futures.csv
 results/private/elzie_workspace/gc_monthly_options_with_und.csv
 results/private/elzie_workspace/gc_otm_atm_iv_smile_hourly*.html
 results/private/elzie_workspace/gc_otm_atm_iv_smile_hourly*.png
+**/__pycache__/
+*.pyc
+*.csv
+*.parquet
+*.html
+*.png
