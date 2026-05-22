@@ -1,0 +1,208 @@
+# 期权数据处理流水线（Layer 1 / Layer 2 工程化）
+
+本文档说明 `raw_data_fetch` → `data_cleaning` → `data_clean_merge` 三阶段数据处理流程、目录结构、运行方式与内存优化策略。
+
+## 1. 流程总览
+
+```text
+Stage 1  raw_data_fetch     Databento 批量下载 (.dbn.zst)
+    |
+    v
+Stage 2  data_cleaning      同步 / 解码 / 黄金筛选 / TBBO 聚合 / 分钟对齐
+    |
+    v
+Stage 3  data_clean_merge   Definition 快照 + 分钟行情合并 -> merged 表
+```
+
+对应代码入口：
+
+
+| 阶段  | 目录                         | 主类                         | 命令行入口                                                  |
+| --- | -------------------------- | -------------------------- | ------------------------------------------------------ |
+| 1   | `layer1/raw_data_fetch/`   | `DatabentoBatchDownloader` | `python -m OptionBackend.layer1.raw_data_fetch.main`   |
+| 2   | `layer1/data_cleaning/`    | `DataCleaningPipeline`     | `python -m OptionBackend.layer1.data_cleaning.main`    |
+| 3   | `layer2/data_clean_merge/` | `DataMergePipeline`        | `python -m OptionBackend.layer2.data_clean_merge.main` |
+
+
+一键串联（在项目根目录执行，且已将根目录加入 `PYTHONPATH`）：
+
+```bash
+py -3 -m OptionBackend.run_pipeline --stage all --start 2026-05-01 --end 2026-05-19
+```
+
+## 2. 数据目录结构
+
+默认根路径可通过环境变量覆盖（见 `OptionBackend/pipeline/config.py`）：
+
+
+| 环境变量                  | 默认值                                              | 用途           |
+| --------------------- | ------------------------------------------------ | ------------ |
+| `OPTION_SOURCE_ROOT`  | `/srv/quant/research/options/data/tmp/databento` | Stage 1 下载落盘 |
+| `OPTION_RAW_ROOT`     | `/srv/quant/shared_data/options/raw_data`        | 归档原始 DBN     |
+| `OPTION_DECODED_ROOT` | `/srv/quant/shared_data/options/decoded_data`    | 解码层          |
+| `OPTION_CLEANED_ROOT` | `/srv/quant/shared_data/options/cleaned_data`    | 清洗层          |
+| `OPTION_MERGED_ROOT`  | `/srv/quant/shared_data/options/merged`          | 研究用合并表       |
+
+
+```text
+options/
+├── raw_data/              # Stage 2 同步后的 DBN 归档
+├── decoded_data/daily/    # 按 leaf/schema/日期 的 parquet
+├── cleaned_data/          # 黄金筛选 + TBBO 1m + 分钟对齐
+└── merged/                # 最终日级 merged 宽表
+```
+
+`leaf` 分为 `gc_futures` 与 `gc_options`。
+
+## 3. Stage 1：raw_data_fetch
+
+### 职责
+
+- 通过 Databento Batch API 下载 GC 期货与期权历史数据
+- 支持 checkpoint 断点续跑、并发 job 上限、429/5xx 重试
+- 期权 universe 按月扫描 definition 并去重
+
+### 核心模块
+
+- `config.py` — `FetchConfig` 配置（API Key 从 `DATABENTO_API_KEY` 读取）
+- `batch_downloader.py` — `DatabentoBatchDownloader`
+- `universe_resolver.py` — `OptionUniverseResolver`
+- `retry_utils.py` / `checkpoint_utils.py` — 重试与断点工具
+
+### 输出路径示例
+
+```text
+{SOURCE_ROOT}/{schema}/glbx_mdp3/gc_futures/<job_id>/*.dbn.zst
+{SOURCE_ROOT}/{schema}/glbx_mdp3/gc_options/<job_id>/*.dbn.zst
+```
+
+### 运行示例
+
+```bash
+set DATABENTO_API_KEY=your_key
+py -3 -m OptionBackend.layer1.raw_data_fetch.main --start 2026-05-01 --end 2026-05-19 --schema tbbo
+```
+
+## 4. Stage 2：data_cleaning
+
+### 子步骤（顺序固定）
+
+1. **IncrementalRawSync** — 将 `SOURCE_ROOT` 增量复制到 `RAW_ROOT`
+2. **DailyDecoder** — DBN 解码为 `decoded_data/daily/{leaf}/{schema}/{date}.parquet`
+3. **GoldDefinitionFilter** — 从 decoded 筛选黄金相关标的，写入 `cleaned_data`
+4. **TbboMinuteAggregator** — 原始 TBBO 聚合为 `cleaned_data/{leaf}/tbbo_1m/`
+5. **MinuteDataAligner** — 生成 `ohlcv_1m_aligned` 与 `tbbo_1m_aligned`
+
+### 黄金筛选规则
+
+
+| leaf         | 规则                                                       |
+| ------------ | -------------------------------------------------------- |
+| `gc_options` | `raw_symbol` 以 `OG` 开头，且 `underlying` 以 `GC` 开头          |
+| `gc_futures` | `asset == GC` 或 `raw_symbol/symbol/underlying` 以 `GC` 开头 |
+
+
+分钟行情按筛选后的 `instrument_id` 白名单过滤。
+
+### TBBO 1 分钟聚合键
+
+`instrument_id + floor(ts_event, 'minute')`，输出 bid/ask 收盘、成交量、aggressor 统计等。
+
+### 分钟对齐策略
+
+- 以当日 `ohlcv-1m` 与 `tbbo_1m` 分钟键并集为统一 `datetime` 网格
+- 价格类字段：按 `instrument_id` 前向填充
+- 成交量/笔数类字段：缺失填 `0`
+- 事件边界时间戳：保留空值，不虚构
+
+### 运行示例
+
+```bash
+# 完整 Stage 2
+py -3 -m OptionBackend.layer1.data_cleaning.main
+
+# 仅同步原始文件
+py -3 -m OptionBackend.layer1.data_cleaning.main --sync-only
+
+# 强制重算
+py -3 -m OptionBackend.layer1.data_cleaning.main --overwrite-decode --overwrite-tbbo --overwrite-align
+```
+
+## 5. Stage 3：data_clean_merge
+
+### 子步骤
+
+1. **DefinitionSnapshotBuilder**
+  - 拼接 `cleaned_data/{leaf}/definition/*.parquet` 为长表
+  - 按交易日构建“截至当日最新” definition 快照
+2. **DailyMergedTableBuilder**
+  - 读取 `ohlcv_1m_aligned` + `tbbo_1m_aligned`
+  - `outer join` on `instrument_id + datetime`
+  - 左连接 definition 快照
+  - `gc_options` 额外关联底层期货字段（`fut`_*）
+
+### 输出
+
+```text
+merged/gc_futures/{YYYY-MM-DD}.parquet
+merged/gc_options/{YYYY-MM-DD}.parquet
+merged/definitions/{leaf}_definition_long.parquet
+merged/definitions/{leaf}_definition_latest.parquet
+```
+
+字段含义详见 `layer2/DataStructure.md`。
+
+### 运行示例
+
+```bash
+py -3 -m OptionBackend.layer2.data_clean_merge.main
+```
+
+若 Stage 2 未执行黄金筛选，可单独补跑：
+
+```bash
+py -3 -m OptionBackend.layer2.data_clean_merge.main --run-gold-filter
+```
+
+## 6. 内存优化策略
+
+期权数据量巨大，工程化改造中采用以下策略（实现于 `OptionBackend/pipeline/memory_utils.py` 及各阶段处理循环）：
+
+
+| 策略        | 说明                                                            |
+| --------- | ------------------------------------------------------------- |
+| **按日分批**  | 解码、筛选、聚合、对齐、合并均以单个 `file_date` 为批次，避免全量载入                     |
+| **列裁剪读取** | `read_parquet_subset(path, columns=...)` 减少 IO 与内存            |
+| **及时释放**  | 每个批次写入 parquet 后调用 `release_memory()`（`del` + `gc.collect()`） |
+| **增量同步**  | Stage 2 仅处理 sync 后受影响的 `(leaf, schema, date)` 分组              |
+| **断点续跑**  | Stage 1 checkpoint、Stage 2/3 通过输出文件 mtime 跳过未变化任务             |
+| **并发控制**  | Stage 1 `max_pending_jobs` 限制并行 batch job，降低 OOM 与 API 限流     |
+
+
+### 建议的生产运行参数
+
+- 单次处理时间窗口不宜过大（建议按月或按周分批调用 `--start/--end`）
+- 监控单日 `gc_options` merged 行数（可达数百万行级别）
+- 服务器建议预留 ≥32GB 内存处理期权全链日级合并
+- 若仍 OOM，可进一步：按 `instrument_id` 分块 merge、使用 `pyarrow.dataset` 流式写入
+
+## 7. 与原 Notebook 的对应关系
+
+
+| 原 Notebook                                            | 工程化模块                                   |
+| ----------------------------------------------------- | --------------------------------------- |
+| `layer1/raw_data_fetch/datafetch_longterm_tbbo.ipynb` | `layer1/raw_data_fetch/*.py`            |
+| `layer1/data_cleaning/data_decode.ipynb` + 脚本         | `layer1/data_cleaning/pipeline.py` 及子模块 |
+| `layer2/data_clean_merge/data_merge copy.ipynb`       | `layer2/data_clean_merge/*.py`          |
+
+
+Notebook 仍保留作研究与交互参考；生产运行请使用 Python 模块入口。
+
+## 8. 依赖
+
+- Python 3.10+
+- `pandas`, `pyarrow`, `databento`, `tqdm`
+
+## 9. 后续 Layer 2 扩展
+
+合并后的 `merged/gc_options/` 可作为 IV/Greeks 计算输入，参见 `layer2/iv_greeks/`。
