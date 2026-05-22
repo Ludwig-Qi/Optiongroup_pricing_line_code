@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, Sequence
+
+import pandas as pd
+from tqdm import tqdm
+
+from OptionBackend.pipeline.memory_utils import read_parquet_subset, release_memory
+
+from .definition_snapshots import available_columns
+
+if TYPE_CHECKING:
+    from .definition_snapshots import IncrementalDefinitionSnapshots
+
+logger = logging.getLogger(__name__)
+
+MARKET_SCHEMA_DIRS = {
+    "ohlcv": "ohlcv_1m_aligned",
+    "tbbo": "tbbo_1m_aligned",
+}
+
+FUTURE_ENRICH_FIELDS = [
+    "instrument_id",
+    "symbol",
+    "raw_symbol",
+    "expiration",
+    "contract_multiplier",
+    "min_price_increment",
+    "asset",
+    "exchange",
+]
+
+OHLCV_READ_COLUMNS = [
+    "instrument_id",
+    "datetime",
+    "ts_event",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "symbol",
+    "publisher_id",
+]
+
+TBBO_READ_COLUMNS = [
+    "instrument_id",
+    "datetime",
+    "ts_minute",
+    "bid_px_close",
+    "ask_px_close",
+    "bid_sz_last",
+    "ask_sz_last",
+    "bid_ct_last",
+    "ask_ct_last",
+    "mid_px_close",
+    "spread_px_close",
+    "trade_count",
+    "trade_price_close",
+    "trade_size_sum",
+    "trade_notional_sum",
+    "symbol",
+    "publisher_id",
+]
+
+
+class DailyMergedTableBuilder:
+    """Merge aligned OHLCV + TBBO with definition snapshots into daily research tables."""
+
+    def __init__(self, *, cleaned_root: Path, merged_root: Path, leaf_names: Sequence[str]):
+        self.cleaned_root = Path(cleaned_root)
+        self.merged_root = Path(merged_root)
+        self.leaf_names = tuple(leaf_names)
+        self.merged_root.mkdir(parents=True, exist_ok=True)
+
+    def available_market_dates(self, leaf_name: str) -> list[str]:
+        date_set: set[str] = set()
+        for data_type in MARKET_SCHEMA_DIRS.values():
+            data_dir = self.cleaned_root / leaf_name / data_type
+            if data_dir.exists():
+                date_set.update(path.stem for path in data_dir.glob("*.parquet"))
+        return sorted(date_set)
+
+    def read_ohlcv(self, leaf_name: str, date_text: str) -> pd.DataFrame:
+        path = self.cleaned_root / leaf_name / MARKET_SCHEMA_DIRS["ohlcv"] / f"{date_text}.parquet"
+        if not path.exists():
+            return pd.DataFrame(columns=["instrument_id", "datetime", "open", "high", "low", "close", "volume"])
+
+        frame = read_parquet_subset(path, columns=OHLCV_READ_COLUMNS)
+        keep_columns = available_columns(frame, OHLCV_READ_COLUMNS)
+        result = frame.loc[:, keep_columns].rename(columns={"ts_event": "datetime"})
+        del frame
+        release_memory()
+        return result
+
+    def read_tbbo(self, leaf_name: str, date_text: str) -> pd.DataFrame:
+        path = self.cleaned_root / leaf_name / MARKET_SCHEMA_DIRS["tbbo"] / f"{date_text}.parquet"
+        empty_columns = [
+            "instrument_id",
+            "datetime",
+            "bid_px",
+            "ask_px",
+            "bid_sz",
+            "ask_sz",
+            "bid_ct",
+            "ask_ct",
+            "mid_px",
+            "spread_px",
+            "trade_count",
+            "last_trade_price",
+            "last_trade_size_sum",
+            "trade_notional_sum",
+        ]
+        if not path.exists():
+            return pd.DataFrame(columns=empty_columns)
+
+        frame = read_parquet_subset(path, columns=TBBO_READ_COLUMNS)
+        keep_columns = available_columns(frame, TBBO_READ_COLUMNS)
+        result = frame.loc[:, keep_columns].rename(
+            columns={
+                "ts_minute": "datetime",
+                "bid_px_close": "bid_px",
+                "ask_px_close": "ask_px",
+                "bid_sz_last": "bid_sz",
+                "ask_sz_last": "ask_sz",
+                "bid_ct_last": "bid_ct",
+                "ask_ct_last": "ask_ct",
+                "mid_px_close": "mid_px",
+                "spread_px_close": "spread_px",
+                "trade_price_close": "last_trade_price",
+                "trade_size_sum": "last_trade_size_sum",
+            }
+        )
+        del frame
+        release_memory()
+        return result
+
+    @staticmethod
+    def merge_market_data(ohlcv: pd.DataFrame, tbbo: pd.DataFrame) -> pd.DataFrame:
+        merge_keys = ["instrument_id", "datetime"]
+        if ohlcv.empty and tbbo.empty:
+            return pd.DataFrame()
+        if ohlcv.empty:
+            market = tbbo.copy()
+        elif tbbo.empty:
+            market = ohlcv.copy()
+        else:
+            market = ohlcv.merge(tbbo, how="outer", on=merge_keys, suffixes=("_ohlcv", "_tbbo"))
+
+        for base in ("symbol", "publisher_id"):
+            left_col, right_col = f"{base}_ohlcv", f"{base}_tbbo"
+            if left_col in market.columns and right_col in market.columns:
+                market[base] = market[left_col].combine_first(market[right_col])
+                market = market.drop(columns=[left_col, right_col])
+            elif left_col in market.columns:
+                market = market.rename(columns={left_col: base})
+            elif right_col in market.columns:
+                market = market.rename(columns={right_col: base})
+        return market
+
+    @staticmethod
+    def coalesce_symbol_columns(merged: pd.DataFrame) -> pd.DataFrame:
+        if "symbol_def" in merged.columns:
+            if "symbol" in merged.columns:
+                merged["symbol"] = merged["symbol"].combine_first(merged["symbol_def"])
+            else:
+                merged["symbol"] = merged["symbol_def"]
+            merged = merged.drop(columns=["symbol_def"])
+        return merged
+
+    @staticmethod
+    def enrich_option_definition_with_future(
+        option_definition: pd.DataFrame,
+        futures_definition: pd.DataFrame,
+    ) -> pd.DataFrame:
+        if option_definition.empty or "underlying_id" not in option_definition.columns:
+            return option_definition
+        if futures_definition.empty:
+            return option_definition
+
+        future_keep = available_columns(futures_definition, FUTURE_ENRICH_FIELDS)
+        future_info = futures_definition.loc[:, future_keep].copy().rename(
+            columns={
+                "instrument_id": "fut_instrument_id",
+                "symbol": "fut_symbol",
+                "raw_symbol": "fut_raw_symbol",
+                "expiration": "fut_expiration",
+                "contract_multiplier": "fut_contract_multiplier",
+                "min_price_increment": "fut_min_price_increment",
+                "asset": "fut_asset",
+                "exchange": "fut_exchange",
+            }
+        )
+        return option_definition.merge(
+            future_info,
+            how="left",
+            left_on="underlying_id",
+            right_on="fut_instrument_id",
+        )
+
+    def build_daily_merged_file(
+        self,
+        leaf_name: str,
+        date_text: str,
+        definition_snapshot: pd.DataFrame,
+    ) -> dict[str, object] | None:
+        ohlcv = self.read_ohlcv(leaf_name, date_text)
+        tbbo = self.read_tbbo(leaf_name, date_text)
+        market = self.merge_market_data(ohlcv, tbbo)
+        del ohlcv, tbbo
+        release_memory()
+        if market.empty:
+            return None
+
+        if not definition_snapshot.empty and "instrument_id" in definition_snapshot.columns:
+            merged = market.merge(definition_snapshot, how="left", on="instrument_id", suffixes=("", "_def"))
+            merged = self.coalesce_symbol_columns(merged)
+        else:
+            merged = market.copy()
+        del market
+        release_memory()
+
+        merged["leaf_name"] = leaf_name
+        merged["file_date"] = pd.Timestamp(date_text)
+        merged = merged.sort_values(["datetime", "instrument_id"]).reset_index(drop=True)
+
+        output_dir = self.merged_root / leaf_name
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = output_dir / f"{date_text}.parquet"
+        merged.to_parquet(output_path, index=False)
+
+        result = {
+            "leaf_name": leaf_name,
+            "file_date": date_text,
+            "rows": int(len(merged)),
+            "unique_instruments": int(merged["instrument_id"].nunique()),
+            "output_path": str(output_path),
+        }
+        del merged
+        release_memory()
+        return result
+
+    # ------------------------------------------------------------------
+    # Legacy batch interface (kept for backward compatibility)
+    # ------------------------------------------------------------------
+
+    def build_merged_tables(
+        self,
+        definition_snapshot_tables: dict[str, dict[str, pd.DataFrame]],
+        *,
+        target_dates: set[str] | None = None,
+    ) -> pd.DataFrame:
+        build_rows: list[dict[str, object]] = []
+
+        for leaf_name in self.leaf_names:
+            market_dates = self.available_market_dates(leaf_name)
+            if target_dates is not None:
+                market_dates = [date_text for date_text in market_dates if date_text in target_dates]
+
+            progress = tqdm(market_dates, desc=f"{leaf_name} merged files", unit="file")
+            for date_text in progress:
+                definition_snapshot = definition_snapshot_tables.get(leaf_name, {}).get(
+                    date_text, pd.DataFrame()
+                )
+                if leaf_name == "gc_options":
+                    definition_snapshot = self.enrich_option_definition_with_future(
+                        definition_snapshot,
+                        definition_snapshot_tables.get("gc_futures", {}).get(date_text, pd.DataFrame()),
+                    )
+
+                result = self.build_daily_merged_file(leaf_name, date_text, definition_snapshot)
+                if result is not None:
+                    build_rows.append(result)
+                    progress.set_postfix(
+                        rows=result["rows"],
+                        instruments=result["unique_instruments"],
+                        refresh=False,
+                    )
+
+        return pd.DataFrame(build_rows)
+
+    # ------------------------------------------------------------------
+    # New incremental interface — O(1 x snapshot_size) memory
+    # ------------------------------------------------------------------
+
+    def build_merged_tables_incremental(
+        self,
+        snapshot_iterators: dict[str, IncrementalDefinitionSnapshots],
+        *,
+        target_dates: set[str] | None = None,
+    ) -> pd.DataFrame:
+        """Build daily merged tables using rolling definition snapshots.
+
+        *snapshot_iterators* maps leaf_name -> IncrementalDefinitionSnapshots.
+        Snapshots are obtained on-the-fly for each date and never
+        accumulated, keeping peak memory proportional to a single day.
+        """
+        build_rows: list[dict[str, object]] = []
+
+        for leaf_name in self.leaf_names:
+            market_dates = self.available_market_dates(leaf_name)
+            if target_dates is not None:
+                market_dates = [d for d in market_dates if d in target_dates]
+
+            snapshot_iter = snapshot_iterators.get(leaf_name)
+            futures_iter = snapshot_iterators.get("gc_futures")
+
+            progress = tqdm(market_dates, desc=f"{leaf_name} merged files", unit="file")
+            for date_text in progress:
+                definition_snapshot = (
+                    snapshot_iter.get_snapshot_for_date(date_text)
+                    if snapshot_iter is not None
+                    else pd.DataFrame()
+                )
+
+                if leaf_name == "gc_options" and futures_iter is not None:
+                    futures_snapshot = futures_iter.get_snapshot_for_date(date_text)
+                    definition_snapshot = self.enrich_option_definition_with_future(
+                        definition_snapshot, futures_snapshot
+                    )
+
+                result = self.build_daily_merged_file(leaf_name, date_text, definition_snapshot)
+                if result is not None:
+                    build_rows.append(result)
+                    progress.set_postfix(
+                        rows=result["rows"],
+                        instruments=result["unique_instruments"],
+                        refresh=False,
+                    )
+
+        return pd.DataFrame(build_rows)
