@@ -49,7 +49,9 @@ def implied_vol(price, forward, strike, tau, r, is_call=True, tol=1e-6, max_iter
     return 0.5*(lo+hi)
 
 class VolSurfaceMinimal:
-    def __init__(self, risk_free_rate=0.03): self.r = risk_free_rate
+    def __init__(self, risk_free_rate=0.03, strike_band=0.05): 
+        self.r = risk_free_rate
+        self.strike_band = strike_band
 
     def _get_forward(self, uid, market):
         b = market.futures_bars.get(uid)
@@ -77,6 +79,9 @@ class VolSurfaceMinimal:
             if F <= 0: continue
             for q in quotes:
                 if not q.strike or q.strike <= 0 or not q.expiration: continue
+                # 期权链裁剪: 只保留 |strike - F|/F < strike_band 的合约
+                if self.strike_band < 1.0 and abs(q.strike - F) / F > self.strike_band:
+                    continue
                 tau = self._tau(timestamp, q.expiration)
                 if tau <= 0: continue
                 mid = self._mid(q)

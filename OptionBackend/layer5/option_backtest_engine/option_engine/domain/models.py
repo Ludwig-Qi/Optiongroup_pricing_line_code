@@ -119,4 +119,4 @@ class BacktestResult:
 
 @dataclass
 class EngineConfig:
-    initial_cash: float = 10_000_000.0; data_futures_dir: str = ""; data_options_dir: str = ""; strategy_name: str = "default_strategy"; risk_free_rate: float = 0.03; use_svi_calibration: bool = True; trade_frequency: str = "daily"; commission_per_contract: float = 1.0; slippage_bps: float = 0.0; max_delta_exposure: float = float("inf"); max_vega_exposure: float = float("inf"); max_position_per_underlying: int = 100; margin_buffer: float = 1.1; multi_leg_fill: str = "leg_by_leg"; l3_impl: str = "minimal"; l4_impl: str = "minimal"
+    initial_cash: float = 10_000_000.0; data_futures_dir: str = ""; data_options_dir: str = ""; strategy_name: str = "default_strategy"; risk_free_rate: float = 0.03; use_svi_calibration: bool = True; trade_frequency: str = "daily"; commission_per_contract: float = 1.0; slippage_bps: float = 0.0; max_delta_exposure: float = float("inf"); max_vega_exposure: float = float("inf"); max_position_per_underlying: int = 100; margin_buffer: float = 1.1; multi_leg_fill: str = "leg_by_leg"; l3_impl: str = "minimal"; l4_impl: str = "minimal"; l3_strike_band: float = 0.05

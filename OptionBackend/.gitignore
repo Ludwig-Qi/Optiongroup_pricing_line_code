@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+env/
+
+# 数据 / 大文件(按你实际情况调整)
+*.csv
+*.parquet
+*.pkl
+*.h5
+*.html
+*.png
+data/
+logs/
+
+# 密钥 / 配置(千万别进仓库)
+*.key
+.env
+config/secrets*
+
+# 系统
+.DS_Store
+
+# 重要:防止 workspace 被误追踪
+workspaces/
+*_workspace/

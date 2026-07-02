@@ -51,21 +51,49 @@ class PortfolioBook:
 
     @staticmethod
     def _mult(iid, market):
+        """获取合约乘数。直接使用原始数据值，上游数据修复后即正确。"""
         q = market.options_quotes.get(iid)
         if q and q.multiplier: return q.multiplier
         b = market.futures_bars.get(iid)
-        if b: return b.extra.get("contract_multiplier", 100.0)
-        return 100.0
+        if b: return b.extra.get("contract_multiplier", 1.0)
+        return 1.0
 
 class L3Facade:
-    def __init__(self, risk_free_rate=0.03, impl="minimal"):
-        self.chain_builder = OptionChainBuilder(); self.impl = impl
+    """L3 定价门面。支持 minimal（纯 math 自算）和 real（调用同事 CalibrationPipeline）两种模式。"""
+    
+    def __init__(self, risk_free_rate=0.03, impl="minimal", strike_band=0.05):
+        self.chain_builder = OptionChainBuilder(); self.impl = impl; self.r = risk_free_rate; self.strike_band = strike_band
         if impl == "minimal":
             from ..pricing.l3_minimal import VolSurfaceMinimal, GreeksMinimal, ScenarioMinimal
-            self._vol = VolSurfaceMinimal(risk_free_rate=risk_free_rate)
+            self._vol = VolSurfaceMinimal(risk_free_rate=risk_free_rate, strike_band=strike_band)
             self._gr = GreeksMinimal(risk_free_rate=risk_free_rate)
             self._sc = ScenarioMinimal(risk_free_rate=risk_free_rate)
-        else: self._vol = self._gr = self._sc = None
+        elif impl == "real":
+            self._vol = self._gr = self._sc = None  # 延迟导入，避免依赖缺失
+            self._real_pipeline = None
+        else:
+            self._vol = self._gr = self._sc = None
+
+    def _init_real(self):
+        """延迟导入同事的 CalibrationPipeline（需要 lets_be_rational + scipy）。"""
+        if self._real_pipeline is not None:
+            return
+        import sys, pathlib
+        _layer3 = pathlib.Path(__file__).resolve().parents[4] / "layer3"
+        if str(_layer3) not in sys.path:
+            sys.path.insert(0, str(_layer3))
+        from pricing_engine_l3_1_1.src.fitting.fitting_pipeline import CalibrationPipeline
+        self._real_pipeline = CalibrationPipeline
+
+    def _option_quote_to_dict(self, q, forward):
+        """将 OptionQuote 转为 CalibrationPipeline 需要的 dict 格式。"""
+        from datetime import datetime
+        import pandas as pd
+        mid = q.mid_px or ((q.bid_px + q.ask_px) / 2 if q.bid_px and q.ask_px else 0)
+        expiry = pd.Timestamp(q.expiration).to_pydatetime() if q.expiration else datetime.now()
+        return {"strike": q.strike, "price": mid, "expiry": expiry,
+                "is_call": q.option_type.lower().startswith("c"),
+                "underlying": str(q.underlying_id or "")}
 
     def run_all(self, timestamp, portfolio, market):
         chain = self.chain_builder.build(market)
@@ -73,6 +101,44 @@ class L3Facade:
             sf = self._vol.run(timestamp, chain, market)
             gr = self._gr.run(timestamp, portfolio, market, sf)
             sc = self._sc.run(timestamp, portfolio, market, sf)
+        elif self.impl == "real":
+            self._init_real()
+            import pandas as pd
+            from datetime import datetime
+            ts_dt = pd.Timestamp(timestamp).to_pydatetime()
+            pipeline = self._real_pipeline(as_of=ts_dt)
+            # 构建期权报价列表 + 远期价格表
+            option_quotes = []
+            forwards = {}
+            for uid, quotes in chain.by_underlier.items():
+                bar = market.futures_bars.get(uid)
+                F = 0.0
+                if bar:
+                    F = next((float(getattr(bar, a, 0)) for a in ("mid_px", "close", "last_trade_price")
+                              if getattr(bar, a) and getattr(bar, a) > 0), 0)
+                on_quotes = []
+                for q in quotes:
+                    d = self._option_quote_to_dict(q, F)
+                    if d["price"] > 0:
+                        on_quotes.append(d)
+                        if d["expiry"] not in forwards:
+                            forwards[d["expiry"]] = F
+                if on_quotes:
+                    option_quotes.extend(on_quotes)
+            try:
+                surface_obj = pipeline.calibrate_surface(option_quotes, forwards, spot=0.0)
+            except Exception:
+                logger = logging.getLogger(__name__)
+                logger.warning("Real L3 pipeline failed, falling back to PLACEHOLDER")
+                surface_obj = None
+            # 转为统一契约
+            if surface_obj is not None:
+                sf = VolSurfaceSnapshot(timestamp=timestamp,
+                    surface_id=f"surface-svi-{timestamp}", surfaces=surface_obj, health_flag="SVI")
+            else:
+                sf = VolSurfaceSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
+            gr = PortfolioGreeksSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
+            sc = ScenarioCube(timestamp=timestamp, health_flag="PLACEHOLDER")
         else:
             sf = VolSurfaceSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
             gr = PortfolioGreeksSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
@@ -102,7 +168,7 @@ class BacktestEngine:
         self.config = config; self.data_portal = data_portal; self.strategy_engine = strategy_engine
         self.lifecycle = LifecycleEngine()
         self.risk_engine = RiskEngine({"max_delta_exposure": config.max_delta_exposure, "max_vega_exposure": config.max_vega_exposure, "max_position_per_underlying": config.max_position_per_underlying, "margin_buffer": config.margin_buffer})
-        self.l3_facade = L3Facade(risk_free_rate=config.risk_free_rate, impl=config.l3_impl)
+        self.l3_facade = L3Facade(risk_free_rate=config.risk_free_rate, impl=config.l3_impl, strike_band=getattr(config, "l3_strike_band", 0.05))
         self.l4_facade = L4Facade(impl=config.l4_impl)
         self.execution = ExecutionEngine(fill_model=FillModel(), cost_model=CostModel(commission_per_contract=config.commission_per_contract, slippage_bps=config.slippage_bps))
         self.multi_leg_mode = getattr(config, "multi_leg_fill", "leg_by_leg")

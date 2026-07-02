@@ -11,7 +11,6 @@ class _DataParser:
         if val is None or (isinstance(val, float) and pd.isna(val)): return None
         try:
             result = float(val)
-            if attr == "contract_multiplier" and result > 1_000_000: return None
             return result
         except: return None
 
