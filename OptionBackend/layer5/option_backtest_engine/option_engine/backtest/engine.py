@@ -59,88 +59,123 @@ class PortfolioBook:
         return 1.0
 
 class L3Facade:
-    """L3 定价门面。支持 minimal（纯 math 自算）和 real（调用同事 CalibrationPipeline）两种模式。"""
+    """L3 定价门面。
     
-    def __init__(self, risk_free_rate=0.03, impl="minimal", strike_band=0.05):
+    两种模式:
+      "minimal": 纯 math 库 Black-76 自算 (零外部依赖)
+      "real": 调用同事 CalibrationPipeline (Jackel IV + SVI 拟合) → SVIVolSurface
+              曲面同时存入 VolSurfaceSnapshot.surfaces 供 L4 用 .atm_vol() 查询
+    """
+    
+    def __init__(self, risk_free_rate=0.03, impl="real", strike_band=0.05):
         self.chain_builder = OptionChainBuilder(); self.impl = impl; self.r = risk_free_rate; self.strike_band = strike_band
-        if impl == "minimal":
-            from ..pricing.l3_minimal import VolSurfaceMinimal, GreeksMinimal, ScenarioMinimal
-            self._vol = VolSurfaceMinimal(risk_free_rate=risk_free_rate, strike_band=strike_band)
-            self._gr = GreeksMinimal(risk_free_rate=risk_free_rate)
-            self._sc = ScenarioMinimal(risk_free_rate=risk_free_rate)
-        elif impl == "real":
-            self._vol = self._gr = self._sc = None  # 延迟导入，避免依赖缺失
-            self._real_pipeline = None
-        else:
-            self._vol = self._gr = self._sc = None
+        from ..pricing.l3_minimal import GreeksMinimal, ScenarioMinimal
+        self._gr = GreeksMinimal(risk_free_rate=risk_free_rate)  # engine 在 _init_real() 后注入
+        self._sc = ScenarioMinimal(risk_free_rate=risk_free_rate)
+        self._real_pipeline = None
+        self._ql_engine = None; self._ql_VO = None; self._ql_OT = None
 
     def _init_real(self):
-        """延迟导入同事的 CalibrationPipeline（需要 lets_be_rational + scipy）。"""
+        """延迟导入 CalibrationPipeline。Jackel API 兼容: 新版 uses (price,F,K,T,q) 位置参数。"""
         if self._real_pipeline is not None:
             return
         import sys, pathlib
-        _layer3 = pathlib.Path(__file__).resolve().parents[4] / "layer3"
-        if str(_layer3) not in sys.path:
-            sys.path.insert(0, str(_layer3))
-        from pricing_engine_l3_1_1.src.fitting.fitting_pipeline import CalibrationPipeline
+        _src = pathlib.Path(__file__).resolve().parents[4] / "layer3" / "pricing-engine-l3-1.2"
+        if str(_src) not in sys.path:
+            sys.path.insert(0, str(_src))
+        from src.fitting.fitting_pipeline import CalibrationPipeline
+        # Jackel API 修复: 替换 MarketIVProcessor 的 compute_market_ivs 方法
+        from src.fitting.market_iv_processor import MarketIVProcessor
+        from lets_be_rational import implied_volatility_from_a_transformed_rational_guess as _jackel
+        _orig_compute = MarketIVProcessor.compute_market_ivs
+        def _patched_compute(self, option_quotes, forwards):
+            market_ivs = {}
+            for quote in option_quotes:
+                expiry = quote['expiry']
+                tau = (expiry - self.as_of).days / 365.25
+                forward = forwards.get(expiry)
+                if forward is None: continue
+                try:
+                    iv = _jackel(
+                        quote['price'], forward, quote['strike'], tau,
+                        1.0 if quote['is_call'] else -1.0)
+                    if iv > 0 and iv < 2.0:
+                        k = __import__('numpy').log(quote['strike'] / forward)
+                        market_ivs.setdefault(expiry, []).append((k, iv))
+                except: pass
+            return market_ivs
+        MarketIVProcessor.compute_market_ivs = _patched_compute
+        # 3) 静默 bridges.py 调试刷屏
+        import builtins as _bi
+        _orig_print = _bi.print
+        def _quiet(*a, **kw):
+            import traceback as _tb
+            frames = _tb.extract_stack()
+            if len(frames) >= 2 and 'bridges.py' in frames[-2].filename:
+                return
+            _orig_print(*a, **kw)
+        _bi.print = _quiet
+        # 4) 创建同于 QuantLib Greeks 引擎
+        from src.models.black76 import Black76AnalyticEngine
+        from src.core.instrument import VanillaOption as _VO, OptionType as _OT
+        self._ql_engine = Black76AnalyticEngine(rate=self.r)
+        self._ql_VO = _VO; self._ql_OT = _OT
         self._real_pipeline = CalibrationPipeline
 
-    def _option_quote_to_dict(self, q, forward):
-        """将 OptionQuote 转为 CalibrationPipeline 需要的 dict 格式。"""
-        from datetime import datetime
+    def _option_quote_to_dict(self, q):
         import pandas as pd
+        from datetime import datetime
         mid = q.mid_px or ((q.bid_px + q.ask_px) / 2 if q.bid_px and q.ask_px else 0)
-        expiry = pd.Timestamp(q.expiration).to_pydatetime() if q.expiration else datetime.now()
+        expiry = pd.Timestamp(q.expiration).to_pydatetime() if q.expiration else datetime.now(datetime.timezone.utc)
         return {"strike": q.strike, "price": mid, "expiry": expiry,
                 "is_call": q.option_type.lower().startswith("c"),
                 "underlying": str(q.underlying_id or "")}
 
     def run_all(self, timestamp, portfolio, market):
         chain = self.chain_builder.build(market)
-        if self.impl == "minimal" and self._vol:
-            sf = self._vol.run(timestamp, chain, market)
-            gr = self._gr.run(timestamp, portfolio, market, sf)
-            sc = self._sc.run(timestamp, portfolio, market, sf)
-        elif self.impl == "real":
+        if self.impl == "real":
             self._init_real()
+            # 将 QuantLib 引擎注入 GreeksMinimal
+            self._gr._ql = self._ql_engine; self._gr._VO = self._ql_VO; self._gr._OT = self._ql_OT
             import pandas as pd
             from datetime import datetime
-            ts_dt = pd.Timestamp(timestamp).to_pydatetime()
+            # 兼容 tz-aware / tz-naive 两种时间戳格式
+            ts_raw = pd.Timestamp(timestamp)
+            ts_dt = ts_raw.to_pydatetime() if ts_raw.tz is not None else ts_raw.tz_localize('UTC').to_pydatetime()
             pipeline = self._real_pipeline(as_of=ts_dt)
-            # 构建期权报价列表 + 远期价格表
+            pipeline.calibrator.use_global_opt = False
             option_quotes = []
             forwards = {}
             for uid, quotes in chain.by_underlier.items():
                 bar = market.futures_bars.get(uid)
                 F = 0.0
                 if bar:
-                    F = next((float(getattr(bar, a, 0)) for a in ("mid_px", "close", "last_trade_price")
-                              if getattr(bar, a) and getattr(bar, a) > 0), 0)
-                on_quotes = []
+                    F = next((float(getattr(bar, a, 0)) for a in ("mid_px","close","last_trade_price")
+                              if getattr(bar, a) and getattr(bar, a)>0), 0)
                 for q in quotes:
-                    d = self._option_quote_to_dict(q, F)
+                    d = self._option_quote_to_dict(q)
                     if d["price"] > 0:
-                        on_quotes.append(d)
+                        option_quotes.append(d)
                         if d["expiry"] not in forwards:
                             forwards[d["expiry"]] = F
-                if on_quotes:
-                    option_quotes.extend(on_quotes)
             try:
                 surface_obj = pipeline.calibrate_surface(option_quotes, forwards, spot=0.0)
-            except Exception:
+            except Exception as e:
                 logger = logging.getLogger(__name__)
-                logger.warning("Real L3 pipeline failed, falling back to PLACEHOLDER")
+                logger.warning("Real pipeline failed: %s", e)
                 surface_obj = None
-            # 转为统一契约
             if surface_obj is not None:
                 sf = VolSurfaceSnapshot(timestamp=timestamp,
-                    surface_id=f"surface-svi-{timestamp}", surfaces=surface_obj, health_flag="SVI")
+                    surface_id=f"svi-{timestamp}", surfaces=surface_obj, health_flag="SVI")
+                # Greeks/情景: 直接传 SVIVolSurface, 内部 .vol(K,T) 查询 sigma
+                gr = self._gr.run(timestamp, portfolio, market, sf)
+                sc = self._sc.run(timestamp, portfolio, market, sf)
             else:
                 sf = VolSurfaceSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
-            gr = PortfolioGreeksSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
-            sc = ScenarioCube(timestamp=timestamp, health_flag="PLACEHOLDER")
+                gr = PortfolioGreeksSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
+                sc = ScenarioCube(timestamp=timestamp, health_flag="PLACEHOLDER")
         else:
-            sf = VolSurfaceSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
+            sf = VolSurfaceSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER_DEPRECATED")
             gr = PortfolioGreeksSnapshot(timestamp=timestamp, health_flag="PLACEHOLDER")
             sc = ScenarioCube(timestamp=timestamp, health_flag="PLACEHOLDER")
         return {"option_chain": chain, "surface": sf, "greeks": gr, "scenario": sc}

@@ -24,6 +24,38 @@ class FactorEngineMinimal:
         return math.sqrt(var*252)
 
     def _atm_iv(self, uid, surface, market):
+        """取 ATM IV。支持两种 surface 格式:
+          - dict (minimal 模式: iv_by_instrument)
+          - SVIVolSurface 对象 (real 模式: 调用 .atm_vol(forward, expiry))
+        """
+        # real 模式: SVIVolSurface
+        if hasattr(surface.surfaces, 'atm_vol'):
+            import pandas as pd
+            b = market.futures_bars.get(uid)
+            if b is None: return None
+            F = next((float(getattr(b, a, 0)) for a in ("mid_px","close","last_trade_price") if getattr(b, a) and getattr(b, a)>0), 0)
+            if F <= 0 and b.bid_px and b.ask_px: F = (b.bid_px+b.ask_px)/2
+            if F <= 0: return None
+            # 找到该标的下最近到期的合约获取 expiry
+            best_q = None; best_tau = float("inf")
+            for iid, q in market.options_quotes.items():
+                if q.underlying_id != uid or not q.expiration: continue
+                try:
+                    t0 = pd.Timestamp(surface.timestamp)
+                    t1 = pd.Timestamp(q.expiration)
+                    if t0.tz is None: t0 = t0.tz_localize('UTC')
+                    if t1.tz is None: t1 = t1.tz_localize('UTC')
+                    t0 = t0.tz_convert('UTC') if t0.tz else t0
+                    t1 = t1.tz_convert('UTC') if t1.tz else t1
+                    tau = (t1 - t0).total_seconds() / (365.25 * 86400)
+                    if 0 < tau < best_tau: best_tau = tau; best_q = q
+                except: continue
+            if best_q is None: return None
+            try:
+                expiry_dt = pd.Timestamp(best_q.expiration).to_pydatetime()
+                return surface.surfaces.atm_vol(F, expiry_dt)
+            except Exception: return None
+        # minimal 模式: dict
         ivm = surface.surfaces if isinstance(surface.surfaces, dict) else {}
         if not ivm: return None
         b = market.futures_bars.get(uid)
