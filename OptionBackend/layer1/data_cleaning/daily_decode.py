@@ -1,24 +1,67 @@
 from __future__ import annotations
 
+import gc
 import json
+import logging
 import re
 import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 import databento as db
 import pandas as pd
 from tqdm import tqdm
+
+from OptionBackend.pipeline.gold_filter import filter_market_frame
+from OptionBackend.pipeline.memory_utils import downgrade_dtypes, release_memory
+from OptionBackend.pipeline.quality_checks import DataQualityChecker
+
+if TYPE_CHECKING:
+    from OptionBackend.pipeline.gold_filter import GoldDefinitionFilter
+    from OptionBackend.pipeline.instrument_config import InstrumentConfig
+    from OptionBackend.pipeline.memory_monitor import MemoryMonitor
+    from OptionBackend.layer1.data_cleaning.tbbo_aggregate import TbboMinuteAggregator
+
+logger = logging.getLogger(__name__)
 
 
 class DailyDecoder:
     DATE_PATTERN = re.compile(r"(\d{8})\.[^.]+\.dbn\.zst$")
     DBN_SUFFIX = ".dbn.zst"
 
-    def __init__(self, *, raw_root: Path, daily_root: Path):
+    def __init__(
+        self,
+        *,
+        raw_root: Path,
+        daily_root: Path,
+        memory_monitor: MemoryMonitor | None = None,
+        instrument: InstrumentConfig | str | None = None,
+    ):
         self.raw_root = Path(raw_root)
         self.daily_root = Path(daily_root)
+        self.memory_monitor = memory_monitor
+        if instrument is not None and isinstance(instrument, str):
+            from OptionBackend.pipeline.instrument_config import get_instrument_config
+
+            instrument = get_instrument_config(instrument)
+        self.instrument = instrument
+        self.direct_aggregate_tbbo = False
+        self.keep_decoded_tbbo = True
+        self.gold_filter: GoldDefinitionFilter | None = None
+        self.tbbo_aggregator: TbboMinuteAggregator | None = None
+
+    def _dtype_map(self) -> dict[str, str] | None:
+        if self.instrument is None:
+            return None
+        return self.instrument.effective_dtype_map()
+
+    def _track(self, phase: str, context: str):
+        if self.memory_monitor is None:
+            from contextlib import nullcontext
+
+            return nullcontext()
+        return self.memory_monitor.track("Stage2", phase, context=context)
 
     def clear_daily_root(self) -> None:
         if self.daily_root.exists():
@@ -114,6 +157,71 @@ class DailyDecoder:
 
         return False, first_meta, parquet_path, sources_path
 
+    def _prepare_df(self, df: pd.DataFrame, meta: dict[str, str]) -> pd.DataFrame:
+        df["source_file"] = meta["filename"]
+        df["source_job_id"] = meta["job_id"]
+        df["source_schema"] = meta["schema"]
+        df["leaf_name"] = meta["leaf_name"]
+        df["file_date"] = meta["file_date"]
+        sort_columns = [
+            column
+            for column in ["ts_event", "ts_recv", "instrument_id", "raw_symbol", "source_job_id"]
+            if column in df.columns
+        ]
+        if sort_columns:
+            df = df.sort_values(sort_columns, kind="stable").reset_index(drop=True)
+        return downgrade_dtypes(df, dtype_map=self._dtype_map())
+
+    def _write_decoded_parquet(self, df: pd.DataFrame, parquet_path: Path) -> int:
+        parquet_path.parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(parquet_path, index=False)
+        return len(df)
+
+    def _direct_aggregate_tbbo(
+        self,
+        df: pd.DataFrame,
+        meta: dict[str, str],
+    ) -> dict[str, Any]:
+        if self.gold_filter is None or self.tbbo_aggregator is None:
+            raise RuntimeError("direct_aggregate_tbbo requires gold_filter and tbbo_aggregator on DailyDecoder")
+        if self.instrument is None:
+            raise RuntimeError("direct_aggregate_tbbo requires instrument config on DailyDecoder")
+
+        from OptionBackend.pipeline.memory_utils import read_parquet_subset
+
+        leaf_name = meta["leaf_name"]
+        file_date = meta["file_date"]
+        definition_path = self.daily_root / leaf_name / "definition" / f"{file_date}.parquet"
+        if definition_path.exists():
+            definition_df = read_parquet_subset(
+                definition_path, columns=list(self.instrument.definition_fields)
+            )
+        else:
+            logger.warning(
+                "direct_aggregate_tbbo: missing definition for %s/%s; output may be empty",
+                leaf_name,
+                file_date,
+            )
+            definition_df = pd.DataFrame()
+
+        _, selected_ids = self.gold_filter.filter_definition_in_memory(leaf_name, definition_df)
+        filtered_ticks = filter_market_frame(df, selected_ids)
+        del df
+        release_memory()
+
+        minute_df = self.tbbo_aggregator.aggregate_to_minute(filtered_ticks)
+        del filtered_ticks
+        release_memory()
+
+        output_path = self.tbbo_aggregator.build_output_path(leaf_name, file_date)
+        minute_df = downgrade_dtypes(minute_df, dtype_map=self._dtype_map())
+        minute_df.to_parquet(output_path, index=False)
+        row_count = len(minute_df)
+        DataQualityChecker.log_issues(minute_df, "Stage2.DirectTBBO", f"{leaf_name}/{file_date}")
+        del minute_df
+        release_memory()
+        return {"tbbo_1m_rows": row_count, "output_path": str(output_path)}
+
     def decode_daily_group(
         self,
         dbn_paths: Sequence[Path],
@@ -126,7 +234,15 @@ class DailyDecoder:
             overwrite=overwrite,
             force=force,
         )
-        parquet_path.parent.mkdir(parents=True, exist_ok=True)
+
+        context = f"{first_meta['leaf_name']}/{first_meta['schema']}/{first_meta['file_date']}"
+        use_direct = (
+            self.direct_aggregate_tbbo
+            and first_meta["schema"] == "tbbo"
+            and self.gold_filter is not None
+            and self.tbbo_aggregator is not None
+            and len(dbn_paths) == 1
+        )
 
         if not should_decode:
             return {
@@ -141,35 +257,37 @@ class DailyDecoder:
                 "reason": "unchanged",
             }
 
-        frames: list[pd.DataFrame] = []
         source_files: list[dict[str, str]] = []
-        for dbn_path in sorted(dbn_paths):
-            meta = self.parse_dbn_path(dbn_path)
-            df = db.read_dbn(dbn_path).to_df().reset_index()
-            df["source_file"] = meta["filename"]
-            df["source_job_id"] = meta["job_id"]
-            df["source_schema"] = meta["schema"]
-            df["leaf_name"] = meta["leaf_name"]
-            df["file_date"] = meta["file_date"]
-            frames.append(df)
-            source_files.append(
-                {
-                    "job_id": meta["job_id"],
-                    "relative_path": meta["relative_path"],
-                    "filename": meta["filename"],
-                }
-            )
+        direct_info: dict[str, Any] = {}
 
-        combined = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-        sort_columns = [
-            column
-            for column in ["ts_event", "ts_recv", "instrument_id", "raw_symbol", "source_job_id"]
-            if column in combined.columns
-        ]
-        if sort_columns:
-            combined = combined.sort_values(sort_columns, kind="stable").reset_index(drop=True)
+        with self._track("decode_group", context):
+            if use_direct:
+                meta = self.parse_dbn_path(dbn_paths[0])
+                df = db.read_dbn(dbn_paths[0]).to_df().reset_index()
+                df = self._prepare_df(df, meta)
+                source_files.append(
+                    {
+                        "job_id": meta["job_id"],
+                        "relative_path": meta["relative_path"],
+                        "filename": meta["filename"],
+                    }
+                )
+                if self.keep_decoded_tbbo:
+                    row_count = self._write_decoded_parquet(df.copy(), parquet_path)
+                    decoded_path = str(parquet_path)
+                else:
+                    row_count = len(df)
+                    decoded_path = ""
+                direct_info = self._direct_aggregate_tbbo(df, meta)
+                del df
+                release_memory()
+            elif len(dbn_paths) == 1:
+                row_count = self._decode_single(dbn_paths[0], parquet_path, source_files)
+                decoded_path = str(parquet_path)
+            else:
+                row_count = self._decode_streaming(sorted(dbn_paths), parquet_path, source_files)
+                decoded_path = str(parquet_path)
 
-        combined.to_parquet(parquet_path, index=False)
         sources_payload = {
             "leaf_name": first_meta["leaf_name"],
             "schema": first_meta["schema"],
@@ -177,20 +295,79 @@ class DailyDecoder:
             "source_job_ids": sorted({item["job_id"] for item in source_files}),
             "source_file_count": len(source_files),
             "source_files": source_files,
+            "direct_aggregate_tbbo": use_direct,
         }
+        sources_path.parent.mkdir(parents=True, exist_ok=True)
         sources_path.write_text(json.dumps(sources_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        return {
+        result: dict[str, object] = {
             "leaf_name": first_meta["leaf_name"],
             "schema": first_meta["schema"],
             "file_date": first_meta["file_date"],
             "source_file_count": len(dbn_paths),
-            "decoded_path": str(parquet_path),
+            "decoded_path": decoded_path,
             "sources_path": str(sources_path),
-            "row_count": len(combined),
+            "row_count": row_count,
             "skipped": False,
             "reason": "decoded",
         }
+        result.update(direct_info)
+        return result
+
+    def _decode_single(
+        self, dbn_path: Path, parquet_path: Path, source_files: list[dict[str, str]]
+    ) -> int:
+        meta = self.parse_dbn_path(dbn_path)
+        df = db.read_dbn(dbn_path).to_df().reset_index()
+        df = self._prepare_df(df, meta)
+        source_files.append(
+            {"job_id": meta["job_id"], "relative_path": meta["relative_path"], "filename": meta["filename"]}
+        )
+        row_count = self._write_decoded_parquet(df, parquet_path)
+        DataQualityChecker.log_issues(df, "Stage2.Decode", f"{meta['leaf_name']}/{meta['schema']}/{meta['file_date']}")
+        del df
+        release_memory()
+        return row_count
+
+    def _decode_streaming(
+        self, dbn_paths: Sequence[Path], parquet_path: Path, source_files: list[dict[str, str]]
+    ) -> int:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        writer: pq.ParquetWriter | None = None
+        row_count = 0
+        dtype_map = self._dtype_map()
+
+        try:
+            for dbn_path in dbn_paths:
+                meta = self.parse_dbn_path(dbn_path)
+                df = db.read_dbn(dbn_path).to_df().reset_index()
+                df = self._prepare_df(df, meta)
+                source_files.append(
+                    {
+                        "job_id": meta["job_id"],
+                        "relative_path": meta["relative_path"],
+                        "filename": meta["filename"],
+                    }
+                )
+
+                table = pa.Table.from_pandas(df, preserve_index=False)
+                if writer is None:
+                    writer = pq.ParquetWriter(str(parquet_path), table.schema)
+                else:
+                    table = table.cast(writer.schema)
+                writer.write_table(table)
+
+                row_count += len(df)
+                del df, table
+                gc.collect()
+        finally:
+            if writer is not None:
+                writer.close()
+
+        release_memory()
+        return row_count
 
     def build_daily_decoded_tree(
         self,
@@ -221,7 +398,7 @@ class DailyDecoder:
                     for (group_leaf, group_schema, _), _ in items
                     if group_leaf == leaf_name and group_schema == schema
                 )
-                print(f"starting leaf={leaf_name} schema={schema} groups={phase_total}")
+                logger.info("starting leaf=%s schema=%s groups=%d", leaf_name, schema, phase_total)
 
             progress.set_postfix(
                 leaf=leaf_name,
@@ -260,5 +437,5 @@ class DailyDecoder:
         if not sample_path.exists():
             raise FileNotFoundError(sample_path)
 
-        print("preview file:", sample_path)
+        logger.info("preview file: %s", sample_path)
         return pd.read_parquet(sample_path).head(rows)
