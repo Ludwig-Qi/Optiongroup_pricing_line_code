@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Layer5 回测实现审计报告</title>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --panel: #ffffff;
+      --text: #17202a;
+      --muted: #5b6673;
+      --line: #d9dee7;
+      --critical: #b42318;
+      --high: #b54708;
+      --medium: #175cd3;
+      --low: #475467;
+      --ok: #067647;
+      --code: #111827;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+      line-height: 1.55;
+    }
+    main {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 32px 24px 56px;
+    }
+    h1, h2, h3 {
+      margin: 0 0 12px;
+      line-height: 1.25;
+    }
+    h1 { font-size: 30px; }
+    h2 { font-size: 22px; margin-top: 34px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+    h3 { font-size: 17px; margin-top: 22px; }
+    p { margin: 8px 0 12px; }
+    .meta, .note { color: var(--muted); }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 18px;
+      margin: 16px 0;
+    }
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .stat {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .stat strong {
+      display: block;
+      font-size: 24px;
+      margin-bottom: 4px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      margin: 14px 0 22px;
+      font-size: 14px;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 9px 10px;
+      vertical-align: top;
+    }
+    th {
+      background: #eef2f7;
+      text-align: left;
+      font-weight: 650;
+    }
+    code {
+      color: var(--code);
+      background: #eef2f7;
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 0.95em;
+    }
+    pre {
+      background: #111827;
+      color: #f9fafb;
+      padding: 12px 14px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 13px;
+    }
+    .sev {
+      display: inline-block;
+      min-width: 70px;
+      text-align: center;
+      color: white;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-weight: 650;
+      font-size: 12px;
+    }
+    .critical { background: var(--critical); }
+    .high { background: var(--high); }
+    .medium { background: var(--medium); }
+    .low { background: var(--low); }
+    .ok { background: var(--ok); }
+    .toc a { color: #175cd3; text-decoration: none; }
+    .toc li { margin: 4px 0; }
+    .nowrap { white-space: nowrap; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Layer5 回测实现审计报告</h1>
+  <p class="meta">审计对象：<code>OptionBackend/layer5</code>。审计重点：回测状态传递、未来函数、时区、异常吞噬、占位数据、风控、成交、组合账本、输入输出。</p>
+  <p class="meta">生成时间：2026-07-07。验证环境：Windows 本地工作区 <code>C:\Users\Yuzhang\Documents\期权回测</code>。</p>
+
+  <section class="panel">
+    <h2>结论摘要</h2>
+    <p><strong>当前代码可以跑通最小 demo，但还不能作为可信的研究回测结果使用。</strong>最关键的问题不是依赖或路径，而是回测主循环状态没有跨 tick 传递、日线降采样可能直接使用当日收盘信息、真实 L3 失败会回退到占位结果继续跑、风险检查和退出动作没有真正闭环。</p>
+    <div class="summary-grid">
+      <div class="stat"><strong>4</strong><span>Critical 问题</span></div>
+      <div class="stat"><strong>9</strong><span>High 问题</span></div>
+      <div class="stat"><strong>10</strong><span>Medium 问题</span></div>
+      <div class="stat"><strong>43</strong><span>Python 文件已覆盖</span></div>
+    </div>
+  </section>
+
+  <section class="toc panel">
+    <h2>目录</h2>
+    <ol>
+      <li><a href="#critical">严重问题清单</a></li>
+      <li><a href="#time">未来函数与时区专项</a></li>
+      <li><a href="#io">输入输出审计</a></li>
+      <li><a href="#coverage">逐文件 / class / def 覆盖表</a></li>
+      <li><a href="#recommend">建议修复顺序</a></li>
+      <li><a href="#verification">已执行验证</a></li>
+    </ol>
+  </section>
+
+  <section id="critical">
+    <h2>严重问题清单</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>级别</th>
+          <th>位置</th>
+          <th>问题</th>
+          <th>影响</th>
+          <th>建议</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="sev critical">Critical</span></td>
+          <td><code>option_engine/backtest/engine.py:221, 228, 240</code></td>
+          <td><code>BacktestEngine.run()</code> 把 <code>portfolio</code> 传入 <code>_run_tick()</code>，但 <code>_run_tick()</code> 内部重新赋值后的 portfolio 没有 return 回主循环。</td>
+          <td>持仓、现金、已实现盈亏无法跨 tick 传递。每个 tick 基本都从初始组合开始，回测结果失真。</td>
+          <td>让 <code>_run_tick()</code> 返回更新后的 <code>PortfolioState</code>，主循环写成 <code>portfolio = self._run_tick(...)</code>。增加跨日持仓累积测试。</td>
+        </tr>
+        <tr>
+          <td><span class="sev critical">Critical</span></td>
+          <td><code>run.py:26-30</code></td>
+          <td>入口把分钟/日内数据按 <code>date, instrument_id</code> 做 <code>groupby(...).last()</code>，然后将 <code>datetime</code> 改成日期。</td>
+          <td>如果策略在当天开盘或盘中决策，会使用当天最后一条报价，属于典型未来函数。即使意图做日收盘回测，也没有明确“收盘后成交于下一交易日”的规则。</td>
+          <td>明确 bar 语义。若用日收盘信号，应在下一交易日成交；若用日内 tick，应保留原始 timestamp。不要把 UTC 日期直接当交易日。</td>
+        </tr>
+        <tr>
+          <td><span class="sev critical">Critical</span></td>
+          <td><code>engine.py:174-180</code>, <code>run.py:44</code></td>
+          <td>当前入口使用 <code>l3_impl="minimal"</code>，L3 返回 <code>PLACEHOLDER</code> surface/greeks/scenario。真实 L3 失败时也回退为占位结果继续跑。</td>
+          <td>风险、Vega sizing、L4 信号、场景分析都可能基于空值或假设 20% vol，而不是市场真实曲面。</td>
+          <td>把占位模式标为 demo-only。生产回测中 L3 失败应 fail fast，或把该 tick 标为不可交易并输出明确错误。</td>
+        </tr>
+        <tr>
+          <td><span class="sev critical">Critical</span></td>
+          <td><code>risk/engine.py:44-114</code>, <code>engine.py:232-237</code></td>
+          <td>风控用的 <code>greeks.by_instrument</code> 只来自当前持仓，通常不包含新订单标的；因此新开仓的 delta/vega 风险不会被正确检查。</td>
+          <td>风控上限可能完全失效，尤其是初始开仓时。</td>
+          <td>对 proposed orders 做独立定价/Greeks 估算，或者让 L3 输出全链期权 Greeks，而不是只算 portfolio positions。</td>
+        </tr>
+        <tr>
+          <td><span class="sev high">High</span></td>
+          <td><code>engine.py:221</code></td>
+          <td>每个 tick 的异常被 <code>try/except</code> 吞掉，只写日志然后继续。</td>
+          <td>回测可能悄悄跳过出错日期，最终指标看起来正常但缺少样本。</td>
+          <td>默认 fail fast；若需要容错，必须把失败 tick 写入结果、报告失败率，并禁止直接计算绩效。</td>
+        </tr>
+        <tr>
+          <td><span class="sev high">High</span></td>
+          <td><code>engine.py:78-123</code></td>
+          <td><code>L3Facade._init_real()</code> monkey patch 了 <code>MarketIVProcessor.compute_market_ivs</code> 和 <code>builtins.print</code>，且没有恢复。</td>
+          <td>全局副作用会污染同进程其它测试/回测；调试输出被静默屏蔽。</td>
+          <td>用适配器或局部 wrapper，不改全局类和 builtins；至少用 context manager 恢复。</td>
+        </tr>
+        <tr>
+          <td><span class="sev high">High</span></td>
+          <td><code>lifecycle.py:28-33</code>, <code>l3_minimal.py:134-143</code>, <code>l4_minimal.py:43-52</code></td>
+          <td>时区处理默认把 naive timestamp 当 UTC；到期判断只比较 UTC date。</td>
+          <td>美股、A 股、CME 商品期货的交易日和到期/结算时间不同，可能提前或延后触发到期、错误计算 DTE。</td>
+          <td>引入交易日历和市场时区配置，例如 <code>America/New_York</code>、<code>Asia/Shanghai</code>、<code>America/Chicago</code>。禁止无配置地 localize UTC。</td>
+        </tr>
+        <tr>
+          <td><span class="sev high">High</span></td>
+          <td><code>strategy/engine.py:23-26</code>, <code>backtest/engine.py:237</code></td>
+          <td>策略生成了 <code>exit_actions</code> 和 <code>hedge_actions</code>，但主引擎只处理 <code>order_proposals</code>。</td>
+          <td>止盈、止损、临近到期退出、对冲逻辑不会实际成交。</td>
+          <td>增加 Exit/Hedge 到 Order 的转换流程，并在测试里验证平仓单和对冲单进入 execution。</td>
+        </tr>
+        <tr>
+          <td><span class="sev high">High</span></td>
+          <td><code>PortfolioBook.apply_fills()</code> <code>engine.py:19-50</code></td>
+          <td>平仓和反手的 realized PnL 公式存在方向错误风险；加仓/减仓都用加权均价公式，未区分 reduce 与 flip；新仓 <code>asset_type</code> 固定为 <code>put_option</code>。</td>
+          <td>组合现金和盈亏可能错误，call/future 会被记录成 put。</td>
+          <td>按交易方向拆分 open/reduce/close/flip 四种路径，使用 quote 元数据设置 asset_type，并补充多场景单元测试。</td>
+        </tr>
+        <tr>
+          <td><span class="sev high">High</span></td>
+          <td><code>reports/metrics.py:5-11</code></td>
+          <td>绩效起点取 <code>portfolio_history[0]</code>，这是第一 tick 结束后的权益，不一定是初始权益。</td>
+          <td>若第一天有交易，收益率、PnL、回撤的基准会错。</td>
+          <td>把 initial_cash/initial_equity 放入 <code>BacktestResult</code> 或 metrics 输入；第一个快照前应有初始组合快照。</td>
+        </tr>
+        <tr>
+          <td><span class="sev high">High</span></td>
+          <td><code>cost_model.py:7-11</code>, <code>PortfolioBook.apply_fills()</code></td>
+          <td>slippage 被记录为字段，但没有调整成交价或现金；手续费只按张数，不乘 multiplier。</td>
+          <td>成本统计和实际权益不一致，期权乘数下手续费/滑点可能严重偏小。</td>
+          <td>明确手续费单位；滑点应进入 fill_price 或现金流。报告指标与组合账本必须一致。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="time">
+    <h2>未来函数与时区专项</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>检查项</th>
+          <th>结论</th>
+          <th>证据</th>
+          <th>说明</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>日线聚合是否可能使用未来数据</td>
+          <td><span class="sev critical">存在</span></td>
+          <td><code>run.py:26-30</code></td>
+          <td>把同一天所有分钟数据取最后一条，并把 timestamp 改成日期。如果当天根据这个 bar 下单，就是用到了当日收盘信息。</td>
+        </tr>
+        <tr>
+          <td>交易日历是否区分市场时区</td>
+          <td><span class="sev high">不存在</span></td>
+          <td><code>MarketDataPortal.trading_calendar()</code></td>
+          <td>直接合并字符串 timestamp 并排序，没有 exchange calendar、holiday、session close、DST 规则。</td>
+        </tr>
+        <tr>
+          <td>UTC/A 股/美股时区是否显式配置</td>
+          <td><span class="sev high">不存在</span></td>
+          <td><code>l3_minimal.py:138-141</code>, <code>l4_minimal.py:46-49</code></td>
+          <td>naive timestamp 被默认 localize 到 UTC。这对 A 股 <code>Asia/Shanghai</code> 和美股 <code>America/New_York</code> 都可能错。</td>
+        </tr>
+        <tr>
+          <td>到期/行权处理是否使用真实结算规则</td>
+          <td><span class="sev high">不足</span></td>
+          <td><code>lifecycle.py:28-33</code></td>
+          <td>只比较日期，不区分到期日盘中/盘后、现金/实物交割、不同交易所结算价。</td>
+        </tr>
+        <tr>
+          <td>滚动 RV 是否只用历史</td>
+          <td><span class="sev medium">基本可接受</span></td>
+          <td><code>l4_minimal.py:8-24</code></td>
+          <td>RV 使用状态 deque 累积历史价格，没有显式未来读取。但如果输入是当日收盘聚合，则仍受入口未来函数影响。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="io">
+    <h2>输入输出审计</h2>
+    <h3>输入</h3>
+    <p>当前可运行入口读取：</p>
+    <pre>merged/gc_futures/*.parquet
+merged/gc_options/*.parquet</pre>
+    <p>字段依赖主要包括 <code>instrument_id</code>, <code>datetime</code>, <code>symbol</code>, <code>bid_px</code>, <code>ask_px</code>, <code>mid_px</code>, <code>close</code>, <code>instrument_class</code>, <code>underlying_id</code>, <code>expiration</code>, <code>strike_price</code>, <code>contract_multiplier</code>。</p>
+    <p class="note">风险：<code>load_parquet_folder()</code> 找不到文件时返回空 DataFrame，后续才可能报 KeyError；更好的行为是入口即 fail fast，并打印缺失路径。</p>
+    <h3>输出</h3>
+    <p>当前输出：</p>
+    <pre>OptionBackend/layer5/option_backtest_engine/output/trades.csv
+OptionBackend/layer5/option_backtest_engine/output/portfolio.csv</pre>
+    <p>风险：输出缺少订单审批记录、被拒原因、tick 错误、L3/L4 health flag、pre-trade risk、strategy trace。当前 CSV 只能说明“最终保存了什么”，不能完整复盘为什么交易或不交易。</p>
+  </section>
+
+  <section id="coverage">
+    <h2>逐文件 / class / def 覆盖表</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>文件</th>
+          <th>class / def</th>
+          <th>审计结论</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><code>surface.py</code></td><td><code>VolSurface</code></td><td>抽象接口本身合理；建议补充 timezone/as_of 约束，避免实现层混用 naive datetime。</td></tr>
+        <tr><td><code>run.py</code></td><td><code>main</code></td><td>路径已改为本地相对路径；日线 <code>last()</code> 聚合存在未来函数风险；默认 <code>l3_impl="minimal"</code> 是 demo 配置。</td></tr>
+        <tr><td><code>domain/models.py</code></td><td>全部 enum/dataclass</td><td>契约齐全，但 timestamp 全是 str，缺少 timezone/session/market 字段；<code>BacktestResult</code> 缺 initial state、orders、diagnostics。</td></tr>
+        <tr><td><code>data/market_data.py</code></td><td><code>_DataParser</code></td><td>大量裸 <code>except</code> 返回 None/0，会隐藏脏数据；建议记录字段级错误率。</td></tr>
+        <tr><td><code>data/market_data.py</code></td><td><code>load_parquet_folder</code></td><td>无文件返回空 DataFrame，不 fail fast；建议检查必要列。</td></tr>
+        <tr><td><code>data/market_data.py</code></td><td><code>OptionChainBuilder.build</code></td><td>按 <code>underlying_id</code> 分组合理；缺少过期、无效报价、bid&gt;ask 等过滤。</td></tr>
+        <tr><td><code>data/market_data.py</code></td><td><code>MarketDataPortal</code></td><td>快照切片简单可用；交易日历是字符串 union，不支持市场日历和时区。</td></tr>
+        <tr><td><code>backtest/clock.py</code></td><td><code>BacktestClock</code></td><td>迭代器可用；<code>remaining()</code> 语义略怪但非核心问题。</td></tr>
+        <tr><td><code>backtest/lifecycle.py</code></td><td><code>ExpirationHandler</code></td><td>到期逻辑过简；日期比较忽略时区和交易所结算规则；异常返回 False 会隐藏日期错误。</td></tr>
+        <tr><td><code>backtest/lifecycle.py</code></td><td><code>LifecycleEngine</code></td><td>handler 链可扩展；当前 handler 会原地修改 portfolio，需要和主循环状态传递一起修正。</td></tr>
+        <tr><td><code>backtest/state.py</code></td><td><code>BacktestState</code></td><td>保存 portfolio/risk/fill/attribution/lifecycle；但 decision/orders 参数未保存，丢失审计线索。</td></tr>
+        <tr><td><code>backtest/engine.py</code></td><td><code>PortfolioBook</code></td><td>现金流基本框架有了；PnL、减仓/反手、asset_type、multiplier 处理需要重写测试。</td></tr>
+        <tr><td><code>backtest/engine.py</code></td><td><code>L3Facade</code></td><td>真实 L3 接入方向对；但有全局 monkey patch、静默降级到 placeholder、默认 UTC、裸 except。</td></tr>
+        <tr><td><code>backtest/engine.py</code></td><td><code>L4Facade</code></td><td>最小因子信号包装可用；非 minimal 直接 placeholder，应阻止生产误用。</td></tr>
+        <tr><td><code>backtest/engine.py</code></td><td><code>BacktestEngine</code></td><td>主流程完整，但 portfolio 未跨 tick 更新是最严重错误；tick 异常吞掉；exit/hedge 未执行；risk_pre 未保存。</td></tr>
+        <tr><td><code>pricing/l3_minimal.py</code></td><td><code>black76_price</code>, <code>black76_greeks</code></td><td>数学函数可作为 fallback；注意 Greeks 单位和 forward delta 定义要在文档中固定。</td></tr>
+        <tr><td><code>pricing/l3_minimal.py</code></td><td><code>GreeksMinimal</code></td><td>只对已有持仓算 Greeks，不适合新订单风控；QuantLib 失败后用固定 20% vol，没有错误暴露。</td></tr>
+        <tr><td><code>pricing/l3_minimal.py</code></td><td><code>ScenarioMinimal</code></td><td>3x3 场景框架可用；IV 缺失时固定 20%，生产应标记为不可用而不是继续。</td></tr>
+        <tr><td><code>pricing/l4_minimal.py</code></td><td><code>FactorEngineMinimal</code></td><td>RV 只用历史状态；但入口日线 last 可能污染。ATM IV 在 minimal surface 为空时不会出信号。</td></tr>
+        <tr><td><code>pricing/l4_minimal.py</code></td><td><code>SignalEngineMinimal</code></td><td>规则清楚；没有持仓状态 hysteresis，exit 参数未使用。</td></tr>
+        <tr><td><code>strategy/engine.py</code></td><td><code>StrategyEngine.step</code></td><td>策略流水线清楚；但 exit/hedge action 没有进入订单执行链。</td></tr>
+        <tr><td><code>strategy/primitives.py</code></td><td>抽象 primitive</td><td>接口拆分合理。</td></tr>
+        <tr><td><code>strategy/primitives.py</code></td><td><code>SimpleUniverse</code>, <code>BasicFilter</code>, <code>SimpleSignal</code>, <code>SimpleShortPutConstructor</code>, <code>FixedSizer</code></td><td>测试/demo 用组件，逻辑简单可接受；不应作为实盘研究策略。</td></tr>
+        <tr><td><code>strategy/primitives.py</code></td><td><code>ATMUniverse</code>, <code>LiquidityFilter</code>, <code>StraddleConstructor</code>, <code>VegaSizer</code>, <code>IVRevertExit</code>, <code>NoHedge</code></td><td>Straddle 骨架清楚；VegaSizer 在 Greeks 为空时按 1.0 估算，可能放大仓位；IVRevertExit 生成的退出动作未执行。</td></tr>
+        <tr><td><code>strategy/helpers.py</code></td><td>全部 helper</td><td>辅助选择函数简单；<code>select_expiry</code> 用 naive 日期差，缺时区/交易日历。</td></tr>
+        <tr><td><code>risk/engine.py</code></td><td><code>RiskEngine</code></td><td>已有现金、仓位、Greeks 限制框架；但新订单 Greeks、卖方保证金、组合保证金、跨腿风险均不足。</td></tr>
+        <tr><td><code>execution/fill_model.py</code></td><td><code>FillModel</code></td><td>买 ask、卖 bid 合理；未处理 limit price、成交量/盘口深度、部分成交。</td></tr>
+        <tr><td><code>execution/engine.py</code></td><td><code>ExecutionEngine</code></td><td>leg_by_leg 和 atomic 框架可用；atomic 模式不保存 reject 诊断到结果。</td></tr>
+        <tr><td><code>execution/cost_model.py</code></td><td><code>CostModel</code></td><td>手续费/滑点模型过简；slippage 不影响现金。</td></tr>
+        <tr><td><code>attribution/engine.py</code></td><td><code>AttributionEngine</code></td><td>有基本归因字段；由于 portfolio 状态和 PnL 公式问题，归因结果暂不可信。</td></tr>
+        <tr><td><code>reports/metrics.py</code></td><td><code>compute_metrics</code>, <code>_maxdd</code>, <code>_rets</code></td><td>指标公式基础可用；起始权益基准错误，样本少时年化指标不可靠。</td></tr>
+        <tr><td><code>reports/export.py</code></td><td>全部 export 函数</td><td>CSV 输出简单清楚；缺少 orders/risk/diagnostics/health flags。<code>generate_summary_text</code> 中宽泛 except 应去掉。</td></tr>
+        <tr><td><code>interface_code/*.py</code></td><td>全部骨架类</td><td>这是接口骨架而非可运行主线；当前依赖缺失 <code>OptionBackend.layer2</code>，仍有 <code>/srv</code> 路径、风控永远 approve、MTM 返回 0、乘数忽略等问题。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="recommend">
+    <h2>建议修复顺序</h2>
+    <ol>
+      <li>先修主循环状态传递：<code>_run_tick()</code> 返回 portfolio，主循环更新；补跨 tick 持仓/现金测试。</li>
+      <li>移除入口的未来函数：明确日线 bar 的交易规则；如果用收盘信号，下一交易日成交；保留原始 timestamp 或加入 session close。</li>
+      <li>建立时区/交易日历配置：每个数据集必须声明 market、timezone、session calendar。禁止默认 naive=UTC。</li>
+      <li>把 L3 placeholder 和真实失败分开：demo 可以 placeholder，生产回测 fail fast 或跳过并记录不可交易。</li>
+      <li>让风险检查使用 proposed orders 的 pro-forma Greeks 和保证金，至少覆盖卖方期权保证金。</li>
+      <li>重写 PortfolioBook 的 open/reduce/close/flip 逻辑，并增加多方向、多乘数、多合约测试。</li>
+      <li>把 exit/hedge actions 转成订单进入 execution。</li>
+      <li>扩展输出：orders.csv、risk.csv、diagnostics.csv、l3_l4_health.csv，保证每次回测可复盘。</li>
+      <li>减少裸 <code>except</code>：至少记录异常类型、输入标的、timestamp、fallback 是否发生。</li>
+    </ol>
+  </section>
+
+  <section id="verification">
+    <h2>已执行验证</h2>
+    <p>已运行：</p>
+    <pre>python -m pytest tests -q
+25 passed in 0.38s
+
+python run.py
+回测周期数: 1 ticks
+成交笔数: 0
+输出 portfolio.csv / trades.csv</pre>
+    <p>另外构造了两 tick 连续卖出测试，结果显示主循环没有继承第一 tick 持仓：</p>
+    <pre>fills 2
+[('2024-01-02', [(200, -1, 15.0)], 1001499.0),
+ ('2024-01-03', [(200, -1, 14.0)], 1001399.0)]</pre>
+    <p class="note">如果状态正确，第二个 tick 应该基于第一天的组合继续更新，而不是重新从初始组合开一笔新仓。</p>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Layer5 问题更改报告（根据反馈修订版）</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --paper: #ffffff;
+      --ink: #1f2937;
+      --muted: #667085;
+      --line: #d0d5dd;
+      --blue: #175cd3;
+      --green: #067647;
+      --red: #b42318;
+      --amber: #b54708;
+      --slate: #475467;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+      line-height: 1.58;
+    }
+    main {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 32px 24px 56px;
+    }
+    h1 {
+      font-size: 30px;
+      margin: 0 0 10px;
+    }
+    h2 {
+      font-size: 22px;
+      margin: 34px 0 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--line);
+    }
+    h3 {
+      font-size: 17px;
+      margin: 22px 0 8px;
+    }
+    p { margin: 8px 0 12px; }
+    .meta { color: var(--muted); }
+    .panel {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 18px;
+      margin: 16px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      margin: 14px 0 22px;
+      font-size: 14px;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 9px 10px;
+      vertical-align: top;
+    }
+    th {
+      background: #eef2f6;
+      text-align: left;
+      font-weight: 650;
+    }
+    code {
+      background: #eef2f6;
+      border-radius: 4px;
+      padding: 1px 4px;
+      font-family: Consolas, "Courier New", monospace;
+    }
+    pre {
+      background: #111827;
+      color: #f9fafb;
+      padding: 12px 14px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 13px;
+    }
+    .tag {
+      display: inline-block;
+      border-radius: 999px;
+      color: #fff;
+      padding: 2px 8px;
+      font-size: 12px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .todo { background: var(--blue); }
+    .explain { background: var(--amber); }
+    .test { background: var(--green); }
+    .risk { background: var(--red); }
+    .note { background: var(--slate); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .card strong {
+      display: block;
+      font-size: 24px;
+      margin-bottom: 4px;
+    }
+    .toc a { color: var(--blue); text-decoration: none; }
+    .toc li { margin: 4px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Layer5 问题更改报告（根据反馈修订版）</h1>
+  <p class="meta">来源：用户反馈文件 <code>C:\Users\Yuzhang\Desktop\严重问题.txt</code>。目标：逐条回应 11 个问题，明确改法、解释不清楚的概念，并列出接下来要做的任务和测试备注。</p>
+  <p class="meta">生成时间：2026-07-08。报告文件：<code>OptionBackend/layer5/layer5_change_report_from_feedback.html</code>。</p>
+
+  <section class="panel">
+    <h2>总览结论</h2>
+    <p>你的反馈可以归纳成一个明确方向：Layer5 不再保留“轻量测试用的占位和容错尾巴”，而是转向真实可审计的分钟级回测链路。也就是说，跑不通就报错，数据不偷偷降采样，L3 能调真实 Layer3 就调真实 Layer3，交易状态必须跨 tick 延续，退出、对冲、风控、成本、绩效都要闭环并有测试。</p>
+    <div class="grid">
+      <div class="card"><strong>11</strong><span>反馈问题已逐条回应</span></div>
+      <div class="card"><strong>8</strong><span>需要代码修改的任务</span></div>
+      <div class="card"><strong>4</strong><span>必须新增测试模块</span></div>
+      <div class="card"><strong>2</strong><span>需要详细解释的问题</span></div>
+    </div>
+  </section>
+
+  <section class="toc panel">
+    <h2>目录</h2>
+    <ol>
+      <li><a href="#feedback-table">逐条反馈回应</a></li>
+      <li><a href="#explain-greeks">问题 4：新订单 Greeks 风控解释</a></li>
+      <li><a href="#explain-monkey">问题 6：Monkey Patch 解释</a></li>
+      <li><a href="#tasks">接下来要做的任务备注</a></li>
+      <li><a href="#tests">需要新增的测试设计</a></li>
+      <li><a href="#layer3">Layer3 调用逻辑说明</a></li>
+    </ol>
+  </section>
+
+  <section id="feedback-table">
+    <h2>逐条反馈回应</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>编号</th>
+          <th>问题</th>
+          <th>你的反馈</th>
+          <th>本报告回应</th>
+          <th>后续任务备注</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td><code>portfolio</code> 没有从 <code>_run_tick()</code> 返回主循环。</td>
+          <td>认可建议，需要跨日测试。</td>
+          <td><span class="tag todo">必须修改</span> 让 <code>_run_tick()</code> 返回更新后的 <code>PortfolioState</code>，并在 <code>run()</code> 中接住。</td>
+          <td><span class="tag test">补测试</span> 新增跨日持仓测试：第一天开仓，第二天必须继承持仓、现金和均价。</td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td>入口按日 <code>groupby(...).last()</code>，存在未来函数。</td>
+          <td>删除测试尾巴，改成分钟级策略，不需要 groupby。</td>
+          <td><span class="tag todo">必须修改</span> 删除 <code>run.py</code> 的日线降采样逻辑，保留原始分钟级 <code>datetime</code>。</td>
+          <td>如果后面只跑一天，也应该通过配置过滤日期，而不是把分钟数据压成日线。</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td><code>l3_impl="minimal"</code> 返回占位，真实 L3 失败也回退占位。</td>
+          <td>跑不通就报错，能调用 Layer3 的部分全部调用 Layer3；需要说明调用逻辑。</td>
+          <td><span class="tag todo">必须修改</span> 生产入口改用 <code>l3_impl="real"</code>。真实 L3 初始化或拟合失败时直接抛异常，不再生成 PLACEHOLDER。</td>
+          <td>同时检查 Layer3 的 surface 接口，以真实 <code>SVIVolSurface</code> 或统一 surface adapter 作为 L4/L5 输入。</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>新订单 delta/vega 风控没有被正确检查。</td>
+          <td>需要详细讲解，并举例说明解决办法。</td>
+          <td><span class="tag explain">已解释</span> 见下方“新订单 Greeks 风控解释”。</td>
+          <td>代码上要让 L3 对“准备下单的合约”也能计算 Greeks，风控检查的是“已有持仓 + 新订单后”的风险。</td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td>每个 tick 异常被 try/except 吞掉。</td>
+          <td>建议直接做成没有容错。</td>
+          <td><span class="tag todo">必须修改</span> 删除主循环 tick 级容错。某 tick 报错时整次回测失败。</td>
+          <td>如果未来需要批量回测容错，应放在批任务外层，不放在单次回测主循环内部。</td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td><code>L3Facade._init_real()</code> monkey patch 了 Layer3 类和 <code>builtins.print</code>。</td>
+          <td>需要解释 monkey patch、wrapper、builtins、context manager，以及为什么要这样做。</td>
+          <td><span class="tag explain">已解释</span> 见下方“Monkey Patch 解释”。同时建议改成 adapter/wrapper，不改全局对象。</td>
+          <td>后续修改时移除全局 monkey patch，改成局部兼容函数或提交 Layer3 接口修复。</td>
+        </tr>
+        <tr>
+          <td>7</td>
+          <td>naive timestamp 默认当 UTC，到期只比较 UTC date。</td>
+          <td>认可改法，按市场时区和交易日历处理。</td>
+          <td><span class="tag todo">必须修改</span> 增加市场时区配置；所有 timestamp 统一标准化，不再无条件 localize UTC。</td>
+          <td>至少支持 <code>America/New_York</code>、<code>Asia/Shanghai</code>、CME 常用 <code>America/Chicago</code>，并能按资产配置。</td>
+        </tr>
+        <tr>
+          <td>8</td>
+          <td><code>exit_actions</code> 和 <code>hedge_actions</code> 没进入主引擎执行。</td>
+          <td>很重要，按建议处理，并补测试。</td>
+          <td><span class="tag todo">必须修改</span> 在主引擎中把退出和对冲 action 转成订单，与普通订单一起进入风控和执行。</td>
+          <td><span class="tag test">补测试</span> 测试止盈/止损/临近到期退出动作能生成平仓单并成交；对冲动作能生成 hedge 订单。</td>
+        </tr>
+        <tr>
+          <td>9</td>
+          <td>平仓、反手、减仓 PnL 和 <code>asset_type</code> 问题。</td>
+          <td>按建议修改，并补测试。</td>
+          <td><span class="tag todo">必须修改</span> 重写 <code>PortfolioBook</code> 的 open/reduce/close/flip 逻辑。</td>
+          <td><span class="tag test">补测试</span> 覆盖做多平仓、做空平仓、减仓、反手、call/put/future asset_type 和 multiplier。</td>
+        </tr>
+        <tr>
+          <td>10</td>
+          <td>绩效起点取 <code>portfolio_history[0]</code>，不是初始权益。</td>
+          <td>认可，按建议修改。</td>
+          <td><span class="tag todo">必须修改</span> <code>BacktestResult</code> 或 metrics 输入必须保存 initial_equity。</td>
+          <td>指标应使用初始权益作为起点；也可以把初始组合快照保存为第 0 条 snapshot。</td>
+        </tr>
+        <tr>
+          <td>11</td>
+          <td>slippage 不影响成交价/现金；手续费只按张数。</td>
+          <td>按建议修改。</td>
+          <td><span class="tag todo">必须修改</span> 成本模型要明确手续费单位，滑点要进入成交价或现金流。</td>
+          <td>推荐：fill_price 体现滑点，fee 单独扣现金；手续费是否乘 multiplier 由配置决定。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="explain-greeks">
+    <h2>问题 4：新订单 Greeks 风控解释</h2>
+    <div class="panel">
+      <h3>一句话解释</h3>
+      <p>风控不能只看“现在已经持有的仓位风险”，还要看“如果这笔新订单成交以后，组合风险会变成多少”。现在代码主要看已有持仓的 Greeks，所以新开仓时容易漏掉风险。</p>
+    </div>
+    <h3>什么是 delta / vega</h3>
+    <p><strong>Delta</strong> 可以粗略理解为：标的价格涨 1 元，期权价格大概涨/跌多少。组合 delta 越大，说明组合对标的价格方向越敏感。</p>
+    <p><strong>Vega</strong> 可以粗略理解为：隐含波动率变化 1 个点，期权价格大概变化多少。卖波动率策略特别关心 vega，因为波动率突然上升会让卖出的期权亏损。</p>
+
+    <h3>为什么现在有问题</h3>
+    <p>假设当前没有持仓，组合 Greeks 是 0。策略准备卖出 100 张某个 straddle。这个新订单本身可能带来很大的 vega 风险。但如果风控只看 <code>greeks.by_instrument</code> 里的已有持仓，它看到的是空的，于是会认为风险是 0，然后放行订单。</p>
+
+    <h3>简单例子</h3>
+    <pre>当前持仓：空
+风控上限：最大 vega = 500
+新订单：卖出 100 张期权，每张 vega = -8
+
+错误做法：
+  只看当前持仓 vega = 0
+  0 没超过 500，所以通过
+
+正确做法：
+  成交后组合 vega = 0 + (-8 * 100) = -800
+  abs(-800) = 800 超过 500，所以拒单</pre>
+
+    <h3>解决办法</h3>
+    <p>主流程应该在下单前做一次“预成交风险计算”，也叫 pro-forma risk：</p>
+    <ol>
+      <li>策略生成订单。</li>
+      <li>L3 对订单标的计算单张 delta / vega。</li>
+      <li>风控把已有仓位风险和新订单风险相加。</li>
+      <li>如果成交后的组合风险超过限制，就拒单。</li>
+    </ol>
+    <p>因此后续任务不是简单改 <code>RiskEngine</code> 一行，而是要补一条 L3 Greeks 查询能力：既能算已有持仓，也能算 proposed orders。</p>
+  </section>
+
+  <section id="explain-monkey">
+    <h2>问题 6：Monkey Patch 解释</h2>
+    <div class="panel">
+      <h3>先纠正一个词</h3>
+      <p>你文件里写的是 “money patch”，这里正确叫法是 <strong>monkey patch</strong>。它不是金融里的 money，而是编程术语。</p>
+    </div>
+
+    <h3>什么是 monkey patch</h3>
+    <p>Monkey patch 指的是：程序运行时，不改原文件，直接把某个库、某个类、某个函数替换掉。</p>
+    <p>比如 Layer3 原来有一个函数：</p>
+    <pre>MarketIVProcessor.compute_market_ivs()</pre>
+    <p>Layer5 当前代码在运行时把这个函数替换成自己临时写的 <code>_patched_compute()</code>。这就叫 monkey patch。</p>
+
+    <h3>为什么这危险</h3>
+    <p>因为这是“全局替换”。同一个 Python 进程里，后面任何地方再调用 <code>MarketIVProcessor.compute_market_ivs()</code>，用到的都不再是 Layer3 原始版本，而是 Layer5 偷偷换掉的版本。如果没有恢复，影响会一直存在。</p>
+
+    <h3>什么是 builtins.print</h3>
+    <p><code>builtins</code> 是 Python 内置对象所在的模块。我们平时直接写 <code>print()</code>，其实来自 <code>builtins.print</code>。</p>
+    <p>当前代码把 <code>builtins.print</code> 替换成了一个 <code>_quiet()</code> 函数，用来屏蔽 Layer3 某些输出。这意味着整个进程的 print 行为都可能被影响，不只是 Layer3。</p>
+
+    <h3>什么是 wrapper</h3>
+    <p>Wrapper 可以理解成“外面包一层”。不去改原函数，而是自己写一个函数，在里面调用原函数，必要时做输入输出适配。</p>
+    <pre>def compute_market_ivs_wrapper(processor, option_quotes, forwards):
+    # 先把 Layer5 的数据整理成 Layer3 需要的格式
+    # 再调用 Layer3 原始函数
+    return processor.compute_market_ivs(option_quotes, forwards)</pre>
+    <p>这样做的好处是：Layer3 原始代码没有被全局改掉。</p>
+
+    <h3>什么是 context manager</h3>
+    <p>Context manager 就是 Python 的 <code>with ...</code> 结构，用完自动清理。比如临时改一个东西，退出 <code>with</code> 后恢复原状。</p>
+    <pre>with temporary_patch():
+    run_layer3()
+# 离开 with 后恢复原函数</pre>
+    <p>如果确实非要 monkey patch，也应该放在 context manager 里，保证失败时也能恢复。</p>
+
+    <h3>为什么当前代码会这样做</h3>
+    <p>从代码看，Layer5 这样做大概率是为了兼容 Layer3 的 Jackel IV 接口或屏蔽 Layer3 的调试输出。但这种做法属于临时补丁，不适合变成正式回测代码。</p>
+
+    <h3>推荐解决方案</h3>
+    <ol>
+      <li>优先：修 Layer3 的接口，让它直接支持 Layer5 需要的输入格式。</li>
+      <li>其次：在 Layer5 写 adapter/wrapper，把 Layer5 的数据转换成 Layer3 接口需要的数据，不改 Layer3 全局函数。</li>
+      <li>最后不得已：使用 context manager 做临时 patch，用完必须恢复。</li>
+    </ol>
+  </section>
+
+  <section id="tasks">
+    <h2>接下来要做的任务备注</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>优先级</th>
+          <th>任务</th>
+          <th>涉及文件</th>
+          <th>验收标准</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="tag risk">P0</span></td>
+          <td>修复 portfolio 跨 tick 状态传递。</td>
+          <td><code>option_engine/backtest/engine.py</code></td>
+          <td>两日测试中，第二日能看到第一日持仓和现金变化。</td>
+        </tr>
+        <tr>
+          <td><span class="tag risk">P0</span></td>
+          <td>删除分钟数据转日线的 <code>groupby(...).last()</code> 逻辑。</td>
+          <td><code>option_backtest_engine/run.py</code></td>
+          <td>回测 calendar 保留原始分钟级 timestamp；如需只跑一天，用日期过滤配置。</td>
+        </tr>
+        <tr>
+          <td><span class="tag risk">P0</span></td>
+          <td>移除 tick 级 try/except 容错。</td>
+          <td><code>option_engine/backtest/engine.py</code></td>
+          <td>任意 tick 出错时回测直接失败，并显示真实异常栈。</td>
+        </tr>
+        <tr>
+          <td><span class="tag risk">P0</span></td>
+          <td>L3 改为真实调用 Layer3，不再 placeholder fallback。</td>
+          <td><code>option_engine/backtest/engine.py</code>, <code>pricing/l3_minimal.py</code></td>
+          <td>真实 L3 调用失败时直接报错；成功时输出真实 surface/greeks/scenario health flag。</td>
+        </tr>
+        <tr>
+          <td><span class="tag todo">P1</span></td>
+          <td>增加市场时区和交易日历配置。</td>
+          <td><code>data/market_data.py</code>, <code>backtest/lifecycle.py</code>, <code>pricing/*.py</code></td>
+          <td>禁止 naive timestamp 默认 UTC；到期判断使用市场本地日期和结算规则。</td>
+        </tr>
+        <tr>
+          <td><span class="tag todo">P1</span></td>
+          <td>实现 exit_actions / hedge_actions 到订单的转换。</td>
+          <td><code>strategy/engine.py</code>, <code>backtest/engine.py</code></td>
+          <td>退出和对冲动作能进入风控和执行，并在交易日志中可见。</td>
+        </tr>
+        <tr>
+          <td><span class="tag todo">P1</span></td>
+          <td>重写 PortfolioBook 持仓和 PnL 逻辑。</td>
+          <td><code>backtest/engine.py</code></td>
+          <td>open/reduce/close/flip 均有单测；asset_type 从 quote/bar 元数据得到。</td>
+        </tr>
+        <tr>
+          <td><span class="tag todo">P1</span></td>
+          <td>修复 metrics 初始权益、手续费和滑点。</td>
+          <td><code>reports/metrics.py</code>, <code>execution/cost_model.py</code>, <code>backtest/state.py</code></td>
+          <td>收益率以 initial_equity 为基准；滑点和手续费进入真实现金流。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="tests">
+    <h2>需要新增的测试设计</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>测试文件建议</th>
+          <th>覆盖问题</th>
+          <th>测试逻辑</th>
+          <th>预期结果</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>tests/test_portfolio_state_across_ticks.py</code></td>
+          <td>问题 1</td>
+          <td>构造两天/两个分钟 tick。第一 tick 卖出 1 张期权，第二 tick 不应重新从空仓开始。</td>
+          <td>第二 tick 的 portfolio 中包含第一 tick 的持仓；现金基于上一 tick 继续变化。</td>
+        </tr>
+        <tr>
+          <td><code>tests/test_minute_data_no_daily_last.py</code></td>
+          <td>问题 2</td>
+          <td>构造同一天两个分钟 timestamp，跑入口数据准备逻辑。</td>
+          <td>calendar 有两个分钟 timestamp，而不是一个 date；不出现 <code>groupby(...).last()</code> 压缩。</td>
+        </tr>
+        <tr>
+          <td><code>tests/test_exit_and_hedge_actions.py</code></td>
+          <td>问题 8</td>
+          <td>构造已有持仓，让 exit primitive 触发退出，hedge primitive 触发对冲。</td>
+          <td>退出 action 转成平仓单，对冲 action 转成 hedge 订单，并进入 fills 或明确 reject。</td>
+        </tr>
+        <tr>
+          <td><code>tests/test_portfolio_book_pnl.py</code></td>
+          <td>问题 9</td>
+          <td>分别测试做多平仓、做空平仓、减仓、加仓、反手、不同 multiplier、call/put/future。</td>
+          <td>realized_pnl、cash、quantity、avg_price、asset_type 全部符合预期。</td>
+        </tr>
+        <tr>
+          <td><code>tests/test_metrics_initial_equity_and_costs.py</code></td>
+          <td>问题 10/11</td>
+          <td>初始权益 100 万，第一 tick 发生交易和费用。</td>
+          <td>收益率从 100 万开始算；手续费和滑点能影响最终权益。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="layer3">
+    <h2>Layer3 调用逻辑说明</h2>
+    <p>当前 Layer5 调用 Layer3 的位置在 <code>option_engine/backtest/engine.py</code> 的 <code>L3Facade</code>。</p>
+    <h3>当前逻辑</h3>
+    <ol>
+      <li><code>L3Facade.run_all()</code> 根据市场快照构建期权链。</li>
+      <li>如果 <code>impl == "real"</code>，调用 <code>_init_real()</code>。</li>
+      <li><code>_init_real()</code> 把路径 <code>OptionBackend/layer3/pricing-engine-l3-1.2</code> 加进 <code>sys.path</code>。</li>
+      <li>然后从 Layer3 导入：
+        <pre>src.fitting.fitting_pipeline.CalibrationPipeline
+src.fitting.market_iv_processor.MarketIVProcessor
+src.models.black76.Black76AnalyticEngine
+src.core.instrument.VanillaOption
+src.core.instrument.OptionType</pre>
+      </li>
+      <li>每个 tick 将 Layer5 的 <code>OptionQuote</code> 转成 Layer3 pipeline 需要的 dict。</li>
+      <li>调用 <code>CalibrationPipeline.calibrate_surface(option_quotes, forwards, spot=0.0)</code> 拟合 SVI 曲面。</li>
+      <li>如果成功，得到 <code>surface_obj</code>，放入 <code>VolSurfaceSnapshot.surfaces</code>。</li>
+      <li>Greeks 计算时把 Layer3 的 <code>Black76AnalyticEngine</code> 注入 <code>GreeksMinimal</code>，再对持仓逐个算 Greeks。</li>
+    </ol>
+    <h3>当前不合理点</h3>
+    <p>Layer5 不是通过一个清晰、稳定的 Layer3 surface API 调用，而是直接把 Layer3 内部路径加入 <code>sys.path</code>，再 import 内部模块。这会造成耦合太紧。</p>
+    <h3>建议目标</h3>
+    <p>后续应整理成明确接口：</p>
+    <pre>Layer5 MarketSnapshot
+  -> Layer3SurfaceAdapter.fit(snapshot)
+  -> returns surface object with:
+       vol(strike, expiry)
+       atm_vol(forward, expiry)
+       health/status
+
+Layer5 proposed orders / positions
+  -> Layer3GreeksAdapter.calculate(...)
+  -> returns delta/vega/gamma/theta/rho</pre>
+    <p>这样 Layer5 不需要知道 Layer3 内部目录结构，也不需要 monkey patch Layer3 内部函数。</p>
+  </section>
+</main>
+</body>
+</html>
