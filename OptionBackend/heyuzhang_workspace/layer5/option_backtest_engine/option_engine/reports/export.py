@@ -18,6 +18,21 @@ def export_portfolio_csv(result, path):
         for p in result.portfolio_history])
     df.to_csv(path, index=False)
 
+def export_day_log_csv(result, output_dir):
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    df = pd.DataFrame(result.day_log_history)
+    if df.empty:
+        return []
+    datetimes = pd.to_datetime(df["datetime"], errors="coerce")
+    df["_day"] = datetimes.dt.strftime("%Y-%m-%d").fillna(df["datetime"].astype(str).str.slice(0, 10))
+    written = []
+    for day, day_df in df.groupby("_day", sort=True):
+        path = output_dir / f"{day}.csv"
+        day_df.drop(columns=["_day"]).to_csv(path, index=False)
+        written.append(path)
+    return written
+
 def export_metrics_json(result, path):
     with open(path, "w") as f:
         json.dump(result.metrics, f, indent=2, default=str)

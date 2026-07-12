@@ -1,3 +1,4 @@
+from pathlib import Path
 import pytest, pandas as pd
 from option_engine.domain.models import EngineConfig, MarketSnapshot, OptionQuote, PortfolioState, Fill, OrderSide, BacktestResult
 from option_engine.data.market_data import MarketDataPortal
@@ -52,3 +53,22 @@ def test_result_structure():
     r = BacktestResult()
     assert isinstance(r.portfolio_history, list); assert isinstance(r.trade_log, list)
     assert isinstance(r.metrics, dict)
+    assert isinstance(r.day_log_history, list)
+
+def test_day_log_records_market_and_portfolio_state():
+    s = StrategyEngine(universe=SimpleUniverse(), filter_primitive=BasicFilter(), signal=SimpleSignal(),
+        constructor=SimpleShortPutConstructor(), sizer=FixedSizer(1),
+        exit_primitive=NoExit(), hedge=NoHedge())
+    c = EngineConfig(initial_cash=10_000_000, strategy_name="test", l3_impl="minimal", l4_impl="minimal")
+    r = BacktestEngine(config=c, data_portal=_portal(), strategy_engine=s).run()
+
+    assert r.attribution_history == []
+    assert r.day_log_history
+    row = r.day_log_history[0]
+    for field in ["datetime", "instrument_id", "symbol", "asset_type", "underlying_id", "pos", "cash", "total_equity", "position_qty", "position_avg_price", "market_value", "realized_pnl", "unrealized_pnl", "event_type", "lifecycle_flag"]:
+        assert field in row
+
+    from option_engine.reports.export import export_day_log_csv
+    written = export_day_log_csv(r, Path(".pytest_tmp") / "day_log")
+    assert written
+    assert all(path.name.endswith(".csv") for path in written)

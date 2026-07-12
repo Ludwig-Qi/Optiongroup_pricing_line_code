@@ -9,8 +9,7 @@ from option_engine.data.market_data import MarketDataPortal, load_parquet_folder
 from option_engine.backtest.engine import BacktestEngine
 from option_engine.strategy.engine import StrategyEngine
 from option_engine.strategy.primitives import (ATMUniverse, LiquidityFilter, StraddleConstructor, VegaSizer, IVRevertExit, NoHedge)
-from option_engine.reports.metrics import compute_metrics
-from option_engine.reports.export import generate_summary_text, export_trades_csv, export_portfolio_csv
+from option_engine.reports.export import export_day_log_csv
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -39,11 +38,10 @@ def main():
     engine = BacktestEngine(config=config, data_portal=portal, strategy_engine=strategy)
     print("Running...")
     result = engine.run()
-    result.metrics.update(compute_metrics(result))
-    print(generate_summary_text(result))
-    out = Path(__file__).resolve().parent / "output"; out.mkdir(exist_ok=True)
-    export_trades_csv(result, out/"trades.csv"); export_portfolio_csv(result, out/"portfolio.csv")
-    print(f"CSV -> {out}/")
+    out = Path(__file__).resolve().parent / "day_log"
+    written = export_day_log_csv(result, out)
+    print(f"Backtest finished: {len(result.portfolio_history)} ticks, {len(result.trade_log)} fills")
+    print(f"day_log -> {out}/ ({len(written)} files)")
     return 0
 
 if __name__ == "__main__": raise SystemExit(main())

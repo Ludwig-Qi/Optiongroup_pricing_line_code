@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Layer5 输出整理 Stage2 改动报告</title>
+  <style>
+    :root { --bg:#f6f7f9; --paper:#fff; --ink:#172033; --muted:#5b6575; --line:#d9dee8; --blue:#174ea6; --green:#0b6b3a; --amber:#9a5b00; --red:#9b1c1c; }
+    body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",Arial,sans-serif; line-height:1.68; }
+    main { max-width:1180px; margin:0 auto; padding:34px 26px 64px; }
+    h1 { margin:0 0 8px; font-size:30px; }
+    h2 { margin:32px 0 12px; font-size:22px; border-bottom:1px solid var(--line); padding-bottom:8px; }
+    h3 { margin:22px 0 8px; font-size:18px; }
+    p { margin:8px 0 12px; }
+    table { width:100%; border-collapse:collapse; background:var(--paper); margin:12px 0 22px; font-size:14px; }
+    th, td { border:1px solid var(--line); padding:9px 10px; vertical-align:top; }
+    th { background:#eef2f7; text-align:left; }
+    code { background:#eef2f7; padding:1px 5px; border-radius:4px; font-family:Consolas,"Courier New",monospace; }
+    pre { background:#101827; color:#f8fafc; padding:14px 16px; border-radius:8px; overflow:auto; }
+    .panel { background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:16px 18px; margin:14px 0; }
+    .meta { color:var(--muted); }
+    .ok { color:var(--green); font-weight:700; }
+    .warn { color:var(--amber); font-weight:700; }
+    .tag { display:inline-block; color:#fff; border-radius:999px; padding:2px 8px; font-size:12px; font-weight:700; }
+    .p0 { background:var(--red); }
+    .done { background:var(--green); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Layer5 输出整理 Stage2 改动报告</h1>
+  <p class="meta">范围：只修改 <code>OptionBackend/layer5</code> 下的 Layer5 代码和文档；未修改 Layer3 代码。</p>
+
+  <section class="panel">
+    <h2>一、这次反馈的核心含义</h2>
+    <p>同事说“今天先把输出整理好”，对应的是反馈文件中 P0 的输出收缩要求。含义不是把现有报表美化，而是先把事件驱动主循环的正式输出边界收住。</p>
+    <p>当前阶段 Layer5 的主目标是证明回测主循环可以按 bar 回放市场、生成订单、风控、成交、记账，并留下可复盘日志。绩效评估和 Greeks attribution 的口径尚未稳定，因此不应在主流程默认输出看起来像正式分析结果的归因或绩效报表。</p>
+  </section>
+
+  <section class="panel">
+    <h2>二、反馈要求与本次实现对应关系</h2>
+    <table>
+      <thead>
+        <tr><th>反馈要求</th><th>本次实现</th><th>状态</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>事件驱动框架先只保留 <code>day_log</code>。</td>
+          <td>新增 <code>result.day_log_history</code>，并新增 <code>export_day_log_csv()</code>，默认入口 <code>run.py</code> 只落盘 <code>day_log/YYYY-MM-DD.csv</code>。</td>
+          <td><span class="tag done">完成</span></td>
+        </tr>
+        <tr>
+          <td>把归因和报表输出从主流程中移除。</td>
+          <td><code>EngineConfig.enable_attribution</code> 默认设为 <code>False</code>。主回测默认不再写入 <code>attribution_history</code>，也不再在 <code>run.py</code> 默认导出 <code>trades.csv</code>、<code>portfolio.csv</code>、summary 文本。</td>
+          <td><span class="tag done">完成</span></td>
+        </tr>
+        <tr>
+          <td><code>day_log</code> 按日期落盘。</td>
+          <td><code>export_day_log_csv(result, output_dir)</code> 会根据 <code>datetime</code> 切分日期，生成 <code>day_log/2024-01-02.csv</code> 这类文件。</td>
+          <td><span class="tag done">完成</span></td>
+        </tr>
+        <tr>
+          <td>每个日期文件保存当日所有 bar、所有合约的长表。</td>
+          <td>每个 tick 会遍历当时 <code>market.futures_bars</code> 和 <code>market.options_quotes</code>，为每个合约生成一行日志。</td>
+          <td><span class="tag done">完成</span></td>
+        </tr>
+        <tr>
+          <td>字段至少包括 <code>datetime</code>、<code>instrument_id</code>、<code>symbol</code>、价格字段、<code>pos</code>、<code>cash</code>、<code>total_equity</code>。</td>
+          <td>已包含上述字段，并保留 <code>open/high/low/close/bid_px/ask_px/mid_px/last_trade_price/volume</code>。</td>
+          <td><span class="tag done">完成</span></td>
+        </tr>
+        <tr>
+          <td>建议补充 <code>asset_type</code>、<code>underlying_id</code>、<code>multiplier</code>、持仓和 PnL 字段、生命周期标记。</td>
+          <td>已补充 <code>asset_type</code>、<code>underlying_id</code>、<code>multiplier</code>、<code>position_qty</code>、<code>position_avg_price</code>、<code>market_value</code>、<code>realized_pnl</code>、<code>unrealized_pnl</code>、<code>event_type</code>、<code>lifecycle_flag</code>。</td>
+          <td><span class="tag done">完成</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>三、修改文件清单</h2>
+    <table>
+      <thead>
+        <tr><th>文件</th><th>改动内容</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>option_engine/domain/models.py</code></td>
+          <td>给 <code>BacktestResult</code> 增加 <code>day_log_history</code>；给 <code>EngineConfig</code> 增加 <code>enable_attribution=False</code>，使归因默认不进入主输出链路。</td>
+        </tr>
+        <tr>
+          <td><code>option_engine/backtest/state.py</code></td>
+          <td>新增内部 <code>_dl</code> 存储 day_log 行；<code>save_snapshot()</code> 支持接收 <code>day_log_rows</code>；<code>to_result()</code> 将 day_log 打包到 <code>BacktestResult</code>。</td>
+        </tr>
+        <tr>
+          <td><code>option_engine/backtest/engine.py</code></td>
+          <td>每个 tick 后调用 <code>_day_log_rows()</code> 生成合约级长表记录；默认不再记录 attribution；保留 <code>enable_attribution=True</code> 时的兼容路径。</td>
+        </tr>
+        <tr>
+          <td><code>option_engine/reports/export.py</code></td>
+          <td>新增 <code>export_day_log_csv()</code>，按日期将 <code>day_log_history</code> 输出为 CSV。</td>
+        </tr>
+        <tr>
+          <td><code>run.py</code></td>
+          <td>默认输出从 <code>trades.csv</code>、<code>portfolio.csv</code>、summary 收缩为 <code>day_log</code>；运行结束只打印 tick、fills 和 day_log 文件数。</td>
+        </tr>
+        <tr>
+          <td><code>tests/test_backtest_flow.py</code></td>
+          <td>新增 day_log 测试，检查默认 attribution 为空、day_log 字段完整、并且可以按日导出 CSV。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>四、现在的输出长什么样</h2>
+    <p>主入口运行后，正式落盘输出目录为：</p>
+    <pre>OptionBackend/layer5/option_backtest_engine/day_log/
+  2024-01-02.csv
+  2024-01-03.csv
+  ...</pre>
+    <p>轻量回测生成的样例列如下：</p>
+    <pre>datetime,instrument_id,symbol,asset_type,underlying_id,open,high,low,close,
+bid_px,ask_px,mid_px,last_trade_price,volume,multiplier,pos,position_qty,
+position_avg_price,market_value,cash,total_equity,realized_pnl,unrealized_pnl,
+event_type,lifecycle_flag,risk_decision</pre>
+    <p>这张表的定位是“回放日志”，不是最终绩效报告。它记录每个 bar、每个合约在当时的行情、持仓、现金、权益和生命周期状态，后续绩效评估层可以基于这张稳定日志重新计算收益率、回撤、换手、成本等指标。</p>
+  </section>
+
+  <section class="panel">
+    <h2>五、测试与轻量完整回测结果</h2>
+    <h3>自动化测试</h3>
+    <pre>python -m pytest OptionBackend\layer5\option_backtest_engine\tests -q --basetemp=.pytest_tmp
+
+结果：32 passed in 0.39s</pre>
+
+    <h3>极轻量完整回测</h3>
+    <p>使用 2 个 tick、1 个 futures、1 个 option 的内存数据，完整走通：构造行情 -> 主循环 -> 策略下单 -> 成交 -> 组合记账 -> day_log 生成 -> day_log 按日落盘。</p>
+    <pre>{
+  "ticks": 2,
+  "fills": 2,
+  "day_log_rows": 4,
+  "files": [
+    "OptionBackend/layer5/option_backtest_engine/lightweight_day_log/2024-01-02.csv",
+    "OptionBackend/layer5/option_backtest_engine/lightweight_day_log/2024-01-03.csv"
+  ],
+  "attribution_rows": 0
+}</pre>
+    <p class="ok">结论：修改后完整链路可以从头到尾跑通，且默认输出已经收缩为 day_log；默认不再生成 attribution 行。</p>
+  </section>
+
+  <section class="panel">
+    <h2>六、和反馈文件的一致性检查</h2>
+    <table>
+      <thead>
+        <tr><th>检查项</th><th>结论</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>是否只改 Layer5</td><td class="ok">是。本次修改均位于 <code>OptionBackend/layer5</code>。</td></tr>
+        <tr><td>是否默认只输出 day_log</td><td class="ok">是。<code>run.py</code> 默认只调用 <code>export_day_log_csv()</code>。</td></tr>
+        <tr><td>是否移除默认 attribution 输出</td><td class="ok">是。<code>enable_attribution=False</code> 时 <code>attribution_history=[]</code>。</td></tr>
+        <tr><td>是否保留后续评估层扩展空间</td><td class="ok">是。交易日志、组合历史仍保留在内存结果中，后续可基于 <code>day_log</code> 或组合时间序列单独重建评估层。</td></tr>
+        <tr><td>是否已经重做正式绩效评估和 Greeks attribution</td><td class="warn">否。这正是反馈要求中建议拆出去单独做的后续工作，不应在当前主流程里伪装成稳定结果。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>七、后续备注</h2>
+    <p>本次完成的是“输出整理”的第一阶段：主流程输出收缩和 day_log 稳定化。后续应基于稳定的 <code>day_log</code> 单独建立评估层，再分别实现绩效评估和 Greeks attribution。</p>
+    <p>下一阶段建议优先定义评估层输入合同：哪些字段来自 <code>day_log</code>，哪些字段来自组合时间序列，哪些字段来自重新计算的 Greeks。这样可以避免主循环再次和评估口径耦合。</p>
+  </section>
+</main>
+</body>
+</html>

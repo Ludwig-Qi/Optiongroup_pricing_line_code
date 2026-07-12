@@ -193,7 +193,8 @@ class BacktestEngine:
             ts_str = str(ts)
             portfolio = self._run_tick(ts_str, portfolio)
         result = self.state.to_result()
-        result.metrics = self.attribution.finalize(result.attribution_history)
+        if self.config.enable_attribution:
+            result.metrics = self.attribution.finalize(result.attribution_history)
         logger.info("Finished: %d ticks, %d fills", self.state.total_ticks, self.state.total_fills)
         return result
 
@@ -216,8 +217,9 @@ class BacktestEngine:
                 breaches=["NO_L3_SURFACE"],
                 approval_decision="skip",
             )
-            attr = self.attribution.record(ts, portfolio, portfolio, [], ll)
-            self.state.save_snapshot(portfolio=portfolio, risk=risk_skip, fills=[], attribution=attr, lifecycle_log=ll)
+            attr = self.attribution.record(ts, portfolio, portfolio, [], ll) if self.config.enable_attribution else None
+            day_log_rows = self._day_log_rows(ts, market, portfolio, risk_skip, ll)
+            self.state.save_snapshot(portfolio=portfolio, risk=risk_skip, fills=[], attribution=attr, lifecycle_log=ll, day_log_rows=day_log_rows)
             logger.info("Skipping tick %s: %s", ts, exc)
             return portfolio
         l4 = self.l4_facade.run_all(ts, market, l3["surface"], l3["greeks"])
@@ -231,9 +233,92 @@ class BacktestEngine:
         pb = copy.deepcopy(portfolio)
         portfolio = self.portfolio_book.apply_fills(portfolio, fills, market)
         portfolio.timestamp = ts
-        attr = self.attribution.record(ts, pb, portfolio, fills, ll)
-        self.state.save_snapshot(portfolio=portfolio, risk=risk_pre, fills=fills, attribution=attr, lifecycle_log=ll, decision=decision, orders=proposed_orders)
+        attr = self.attribution.record(ts, pb, portfolio, fills, ll) if self.config.enable_attribution else None
+        day_log_rows = self._day_log_rows(ts, market, portfolio, risk_pre, ll)
+        self.state.save_snapshot(portfolio=portfolio, risk=risk_pre, fills=fills, attribution=attr, lifecycle_log=ll, day_log_rows=day_log_rows, decision=decision, orders=proposed_orders)
         return portfolio
+
+    @staticmethod
+    def _day_log_rows(ts, market, portfolio, risk, lifecycle_log):
+        positions = {p.instrument_id: p for p in portfolio.positions}
+        lifecycle_by_instrument = {}
+        for event in lifecycle_log.events:
+            lifecycle_by_instrument.setdefault(event.instrument_id, []).append(event.event_type)
+        rows = []
+        for bar in market.futures_bars.values():
+            pos = positions.get(bar.instrument_id)
+            rows.append({
+                "datetime": ts,
+                "instrument_id": bar.instrument_id,
+                "symbol": bar.symbol,
+                "asset_type": AssetType.FUTURE.value,
+                "underlying_id": bar.instrument_id,
+                "open": bar.open,
+                "high": bar.high,
+                "low": bar.low,
+                "close": bar.close,
+                "bid_px": bar.bid_px,
+                "ask_px": bar.ask_px,
+                "mid_px": bar.mid_px,
+                "last_trade_price": bar.last_trade_price,
+                "volume": bar.volume,
+                "multiplier": PortfolioBook._mult(bar.instrument_id, market),
+                "pos": pos.quantity if pos else 0,
+                "position_qty": pos.quantity if pos else 0,
+                "position_avg_price": pos.avg_price if pos else 0.0,
+                "market_value": BacktestEngine._position_market_value(pos, market) if pos else 0.0,
+                "cash": portfolio.cash,
+                "total_equity": portfolio.total_equity,
+                "realized_pnl": portfolio.realized_pnl,
+                "unrealized_pnl": portfolio.unrealized_pnl,
+                "event_type": "|".join(lifecycle_by_instrument.get(bar.instrument_id, [])),
+                "lifecycle_flag": bool(lifecycle_by_instrument.get(bar.instrument_id)),
+                "risk_decision": risk.approval_decision,
+            })
+        for quote in market.options_quotes.values():
+            pos = positions.get(quote.instrument_id)
+            rows.append({
+                "datetime": ts,
+                "instrument_id": quote.instrument_id,
+                "symbol": quote.symbol,
+                "asset_type": AssetType.CALL_OPTION.value if quote.option_type.lower().startswith("c") else AssetType.PUT_OPTION.value,
+                "underlying_id": quote.underlying_id,
+                "open": None,
+                "high": None,
+                "low": None,
+                "close": None,
+                "bid_px": quote.bid_px,
+                "ask_px": quote.ask_px,
+                "mid_px": quote.mid_px,
+                "last_trade_price": quote.last_trade_price,
+                "volume": quote.volume,
+                "multiplier": quote.multiplier,
+                "pos": pos.quantity if pos else 0,
+                "position_qty": pos.quantity if pos else 0,
+                "position_avg_price": pos.avg_price if pos else 0.0,
+                "market_value": BacktestEngine._position_market_value(pos, market) if pos else 0.0,
+                "cash": portfolio.cash,
+                "total_equity": portfolio.total_equity,
+                "realized_pnl": portfolio.realized_pnl,
+                "unrealized_pnl": portfolio.unrealized_pnl,
+                "event_type": "|".join(lifecycle_by_instrument.get(quote.instrument_id, [])),
+                "lifecycle_flag": bool(lifecycle_by_instrument.get(quote.instrument_id)),
+                "risk_decision": risk.approval_decision,
+            })
+        return rows
+
+    @staticmethod
+    def _position_market_value(pos, market):
+        if pos is None:
+            return 0.0
+        quote = market.options_quotes.get(pos.instrument_id)
+        bar = market.futures_bars.get(pos.instrument_id)
+        price = None
+        if quote is not None:
+            price = quote.mid_px or ((quote.bid_px + quote.ask_px) / 2 if quote.bid_px and quote.ask_px else quote.last_trade_price)
+        elif bar is not None:
+            price = bar.mid_px or bar.close or bar.last_trade_price or ((bar.bid_px + bar.ask_px) / 2 if bar.bid_px and bar.ask_px else None)
+        return (price or 0.0) * pos.multiplier * pos.quantity
 
     @staticmethod
     def _orders_from_decision(decision, portfolio, ts, market):

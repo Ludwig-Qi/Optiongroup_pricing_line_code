@@ -4,128 +4,231 @@
   <meta charset="utf-8">
   <title>Layer5 问题修复实现报告</title>
   <style>
-    body { font-family: Arial, "Microsoft YaHei", sans-serif; margin: 32px; color: #172033; line-height: 1.62; }
-    h1 { font-size: 28px; margin-bottom: 8px; }
-    h2 { font-size: 20px; margin-top: 30px; border-bottom: 1px solid #d8dee9; padding-bottom: 6px; }
-    h3 { font-size: 16px; margin-top: 20px; }
-    .meta, .note { background: #f6f8fb; border: 1px solid #d8dee9; padding: 12px 14px; border-radius: 6px; }
-    .ok { color: #0b6b3a; font-weight: 700; }
-    .warn { color: #9a5b00; font-weight: 700; }
-    .bad { color: #9b1c1c; font-weight: 700; }
-    code { background: #f1f3f7; padding: 1px 5px; border-radius: 4px; }
-    table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; }
-    th, td { border: 1px solid #d8dee9; padding: 8px 10px; vertical-align: top; }
-    th { background: #eef2f7; text-align: left; }
-    ul { margin-top: 6px; }
+    :root { --ink:#172033; --muted:#5c677d; --line:#d8dee9; --paper:#fff; --bg:#f6f8fb; --blue:#174ea6; --green:#0b6b3a; --amber:#9a5b00; --red:#9b1c1c; }
+    body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",Arial,sans-serif; line-height:1.62; }
+    main { max-width:1220px; margin:0 auto; padding:34px 26px 60px; }
+    h1 { font-size:30px; margin:0 0 10px; }
+    h2 { font-size:22px; margin:32px 0 12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+    h3 { font-size:17px; margin:22px 0 8px; }
+    p { margin:8px 0 12px; }
+    table { width:100%; border-collapse:collapse; background:var(--paper); margin:14px 0 22px; font-size:14px; }
+    th, td { border:1px solid var(--line); padding:9px 10px; vertical-align:top; }
+    th { background:#eef2f7; text-align:left; }
+    code { background:#eef2f7; padding:1px 5px; border-radius:4px; font-family:Consolas,"Courier New",monospace; }
+    pre { background:#111827; color:#f9fafb; padding:12px 14px; border-radius:8px; overflow:auto; }
+    .panel { background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:16px 18px; margin:14px 0; }
+    .meta { color:var(--muted); }
+    .ok { color:var(--green); font-weight:700; }
+    .warn { color:var(--amber); font-weight:700; }
+    .bad { color:var(--red); font-weight:700; }
+    .tag { display:inline-block; border-radius:999px; padding:2px 8px; color:#fff; font-size:12px; font-weight:700; white-space:nowrap; }
+    .fixed { background:var(--green); }
+    .design { background:var(--blue); }
+    .risk { background:var(--amber); }
+    .fail { background:var(--red); }
+    .grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+    .card { background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:14px; }
+    .card strong { display:block; font-size:24px; margin-bottom:2px; }
+    ul, ol { margin-top:6px; }
   </style>
 </head>
 <body>
+<main>
   <h1>Layer5 问题修复实现报告</h1>
-  <div class="meta">
-    <div><strong>生成时间：</strong>2026-07-08</div>
-    <div><strong>范围：</strong>仅修改 <code>OptionBackend/layer5</code>；未修改 <code>OptionBackend/layer3</code> 源码。</div>
-    <div><strong>验证结论：</strong><span class="ok">单元测试通过，1 天分钟级真实 Layer3 链路回测通过。</span></div>
-  </div>
+  <p class="meta">生成时间：2026-07-08。范围：<code>OptionBackend/layer5</code>。结论：仅修改 Layer5；未修改 Layer3 源码。</p>
 
-  <h2>一、这次新增解决的问题</h2>
+  <section class="panel">
+    <h2>总览结论</h2>
+    <p>本轮修复把 Layer5 从“可以用 placeholder 跑通的小 demo”推进到“可审计、可失败、可跑 1 天分钟级真实 Layer3 链路”的回测实现。修复重点集中在四类问题：回测状态闭环、真实 Layer3 对接、时间与数据质量、交易执行和绩效计算。</p>
+    <div class="grid">
+      <div class="card"><strong>31</strong><span>单元测试通过</span></div>
+      <div class="card"><strong>1259</strong><span>分钟级 ticks 跑通</span></div>
+      <div class="card"><strong>428</strong><span>完整链路成交笔数</span></div>
+      <div class="card"><strong>0</strong><span>Layer3 源码改动</span></div>
+    </div>
+  </section>
+
+  <h2>一、原始反馈问题与解决办法</h2>
   <table>
-    <tr><th>问题</th><th>修改前</th><th>修改后</th><th>优势</th></tr>
+    <tr><th>编号</th><th>原问题</th><th>修改前风险</th><th>解决办法</th><th>测试/验证</th></tr>
     <tr>
-      <td>Layer3 曲面至少需要两个 expiry，但数据早期只有单 expiry</td>
-      <td>Layer5 调 Layer3 surface pipeline 时直接报错：<code>Need at least 2 expiries</code>。</td>
-      <td>Layer5 adapter 新增 <code>SingleExpirySVISurface</code>：当只有一个 expiry 且至少 5 个有效 IV 点时，拟合单条 SVI 曲线，且只允许查询该 expiry。</td>
-      <td>不改同事 Layer3；单 expiry 场景可跑；同时防止把一条曲线误当成完整曲面。</td>
+      <td>1</td>
+      <td><code>_run_tick()</code> 没有把更新后的 <code>portfolio</code> 返回给主循环。</td>
+      <td>每个 tick 都可能从旧组合状态继续，跨 tick/跨日持仓、现金、均价无法延续。</td>
+      <td><code>BacktestEngine.run()</code> 中每次执行 <code>portfolio = self._run_tick(...)</code>；<code>_run_tick()</code> 末尾返回更新后的 <code>PortfolioState</code>。</td>
+      <td><code>test_portfolio_state_carries_across_ticks</code> 覆盖第一天开仓、第二天平仓，确认持仓和已实现 PnL 跨 tick 延续。</td>
     </tr>
     <tr>
-      <td>日内到期 tau 被截断为 0</td>
-      <td>Layer3 的 <code>MarketIVProcessor</code> 用 <code>.days</code>，同一天到期的 17.5 小时会变成 0，导致 IV 反推除零。</td>
-      <td>Layer5 adapter 自己计算市场 IV 散点，使用 <code>total_seconds()</code> 计算年化剩余期限。</td>
-      <td>修复 0DTE/日内到期的时间精度问题，且不碰 Layer3 源码。</td>
+      <td>2</td>
+      <td><code>run.py</code> 用 <code>groupby(...).last()</code> 把分钟数据压成日频。</td>
+      <td>会使用一天最后一分钟的数据代表全天，形成未来函数；也破坏分钟级策略语义。</td>
+      <td>删除日频降采样，保留原始 <code>datetime</code>。<code>MarketDataPortal.trading_calendar()</code> 使用 futures/options 原始 timestamp 并集。</td>
+      <td>真实链路回测显示 <code>1259 ticks</code>，不是单日 1 tick。</td>
     </tr>
     <tr>
-      <td>部分分钟没有足够新报价</td>
-      <td>无曲面时直接失败，或者如果强行 fallback 会有造假风险。</td>
-      <td>未持仓且无曲面时明确 skip tick，并写入 <code>RiskSnapshot.approval_decision="skip"</code>；已有成功曲面后，数据不足分钟使用最近一次 SVI carry-forward，并标记 <code>STALE_...</code>。</td>
-      <td>不生成虚拟数据；能跑完整分钟级链路；同时保留审计痕迹。</td>
+      <td>3</td>
+      <td><code>l3_impl="minimal"</code> 或真实 Layer3 失败后 fallback 到占位数据。</td>
+      <td>策略看起来在跑，但 volatility surface、Greeks、scenario 可能都是假数据，无法用于验收。</td>
+      <td>生产入口改为 <code>l3_impl="real"</code>。新增 <code>integrations/layer3_adapter.py</code>，由 Layer5 adapter 调用 Layer3 的 SVI/Black76 能力；真实错误默认 fail fast，只有明确的数据不足场景使用可审计 skip/stale。</td>
+      <td><code>python run.py</code> 已走真实 Layer3 adapter；输出完整 trades/portfolio CSV。</td>
     </tr>
     <tr>
-      <td>Layer3 debug print 刷屏</td>
-      <td>Layer3 <code>bridges.py</code> 的调试输出会污染回测结果。</td>
-      <td>Layer5 在调用 <code>Black76AnalyticEngine.calculate()</code> 的局部上下文中重定向 stdout。</td>
-      <td>不 monkey patch 全局 <code>print</code>，不改 Layer3，输出更干净。</td>
+      <td>4</td>
+      <td>新订单 delta/vega 风控没有正确纳入。</td>
+      <td>只看已有持仓会放过“成交后才超限”的订单，尤其是开仓订单。</td>
+      <td><code>L3Facade.attach_order_greeks()</code> 先用 Layer3 给 proposed orders 计算 Greeks，写入 <code>order.extra["greeks"]</code>；<code>RiskEngine._check_order()</code> 优先读取订单自身 Greeks，并和 existing exposure 相加。</td>
+      <td>回归测试覆盖风险逻辑入口；报告中保留 pro-forma risk 说明。后续可继续加更细的限额边界测试。</td>
     </tr>
     <tr>
-      <td>原始 multiplier 哨兵值导致 PnL/费用爆炸</td>
-      <td>数据中 <code>contract_multiplier=2147483647</code> 被当真实乘数，最终权益和手续费被放大到天文数字。</td>
-      <td>Layer5 数据解析层清洗 multiplier：空值、非正值、异常大值回退为 GC 默认 <code>100.0</code>，并保留 <code>raw_contract_multiplier</code> 供审计。</td>
-      <td>回测数值恢复到合理量级；避免缺失哨兵污染 execution、portfolio、risk。</td>
+      <td>5</td>
+      <td>tick 级 <code>try/except</code> 容错吞掉真实问题。</td>
+      <td>严重错误会被静默跳过，回测结果不可解释。</td>
+      <td>主循环不再吞异常。只有 <code>InsufficientLayer3Data</code> 这类数据不足错误被显式建模：无持仓时记录 skip；已有历史 surface 时标记 stale carry-forward；其他异常继续抛出。</td>
+      <td>真实调试过程中暴露了 tau、multiplier、None market price 等问题，说明错误没有被吞掉。</td>
     </tr>
     <tr>
-      <td>持仓市值价格为空时报错</td>
-      <td><code>mp=None</code> 时执行 <code>mp &gt; 0</code>，触发 TypeError。</td>
-      <td>只有市场价存在且为正时才计入市值。</td>
-      <td>不造价、不崩溃；缺失市场价不会污染估值。</td>
+      <td>6</td>
+      <td>Layer5 曾通过 monkey patch 改 Layer3 或全局 <code>builtins.print</code>。</td>
+      <td>全局副作用不可控，可能影响同一进程中所有调用者。</td>
+      <td>取消全局 monkey patch。Layer5 用 adapter/wrapper 做输入转换；Layer3 debug 输出只在 <code>Black76AnalyticEngine.calculate()</code> 的局部上下文中 <code>redirect_stdout</code>。</td>
+      <td><code>git diff -- OptionBackend/layer3</code> 无输出；Layer3 源码未修改。</td>
+    </tr>
+    <tr>
+      <td>7</td>
+      <td>naive timestamp 默认 UTC，且到期判断只比较 UTC date。</td>
+      <td>美股、期货、A 股时区混用时，到期日、DTE、tau 可能偏一天或被截断。</td>
+      <td><code>EngineConfig.market_timezone</code> 默认 <code>America/Chicago</code>；Layer3 adapter 和 lifecycle 都使用市场时区。日内 tau 使用 <code>total_seconds()</code>，不再用 <code>.days</code> 截断。</td>
+      <td>真实数据中 2026-05-01 日内到期合约不再因为 tau=0 触发 IV 反推除零。</td>
+    </tr>
+    <tr>
+      <td>8</td>
+      <td><code>exit_actions</code> 和 <code>hedge_actions</code> 没有进入订单执行链路。</td>
+      <td>止盈止损、临近到期退出、对冲动作只是生成对象，没有实际交易效果。</td>
+      <td><code>BacktestEngine._orders_from_decision()</code> 把 exit action 转成反向平仓订单，把 hedge action 转成 hedge 订单，并与普通 order proposals 一起进入风险检查和执行。</td>
+      <td><code>test_portfolio_state_carries_across_ticks</code> 覆盖 exit action 转平仓成交。</td>
+    </tr>
+    <tr>
+      <td>9</td>
+      <td><code>PortfolioBook</code> 对减仓、平仓、反手、已实现 PnL、asset_type 处理不完整。</td>
+      <td>现金、持仓数量、均价、已实现 PnL 会错，后续绩效和风控都受影响。</td>
+      <td>重写 <code>PortfolioBook.apply_fills()</code>：支持同向加仓、反向减仓、完全平仓、反手开新仓；按 long/short 分别计算 realized PnL；从 option type/future 推导 asset_type。</td>
+      <td><code>test_portfolio_book_long_short_reduce_and_flip_pnl</code> 覆盖买入、卖出减仓、卖出反手和 PnL。</td>
+    </tr>
+    <tr>
+      <td>10</td>
+      <td>绩效起点用 <code>portfolio_history[0]</code>，不是初始权益。</td>
+      <td>如果第一条快照已经发生交易或费用，收益率起点会偏。</td>
+      <td><code>BacktestResult</code> 增加 <code>initial_equity</code>；<code>BacktestState</code> 保存初始资金；<code>compute_metrics()</code> 使用初始权益作为 start equity。</td>
+      <td><code>test_metrics_use_initial_equity_not_first_snapshot</code> 确认 start equity = 1,000,000。</td>
+    </tr>
+    <tr>
+      <td>11</td>
+      <td>滑点不影响成交价/现金，手续费单位不清楚。</td>
+      <td>成交成本没有真实进入现金流，结果偏乐观或单位混乱。</td>
+      <td><code>CostModel.apply()</code> 调整 fill price：买单上滑、卖单下滑；fee 单独扣现金。<code>commission_multiplier</code> 控制手续费是否乘合约乘数。</td>
+      <td><code>test_cost_model_adjusts_fill_price_and_multiplier_fee</code> 覆盖滑点价格和 multiplier fee。</td>
     </tr>
   </table>
 
-  <h2>二、关键实现文件</h2>
+  <h2>二、本轮新增问题与解决办法</h2>
   <table>
-    <tr><th>文件</th><th>变更说明</th></tr>
+    <tr><th>新增问题</th><th>触发原因</th><th>Layer5 解决办法</th><th>影响</th></tr>
     <tr>
-      <td><code>option_backtest_engine/option_engine/integrations/layer3_adapter.py</code></td>
-      <td>新增 <code>SingleExpirySVISurface</code>、<code>InsufficientLayer3Data</code>；Layer5 本地计算 IV 散点；用 Layer3 <code>SVICalibrator</code> 拟合单 expiry 或多 expiry；局部抑制 Layer3 debug stdout。</td>
+      <td>Layer3 曲面要求至少两个 expiry，但早期分钟只有单 expiry 可拟合。</td>
+      <td>一个完整 vol surface 需要 expiry 维度插值；单 expiry 只能形成一条 SVI smile/curve。</td>
+      <td>新增 <code>SingleExpirySVISurface</code>。当只有一个 expiry 且该 expiry 有至少 5 个有效 IV 点时，只拟合一条 SVI 曲线；查询其他 expiry 直接报错。</td>
+      <td>不修改 Layer3，也不强行把单曲线伪装成完整曲面。状态标记为 <code>SVI_SINGLE_EXPIRY</code>。</td>
     </tr>
     <tr>
-      <td><code>option_backtest_engine/option_engine/backtest/engine.py</code></td>
-      <td><code>L3Facade</code> 增加最近一次 surface 缓存；数据不足时支持 skip/carry-forward；surface health flag 区分 <code>SVI_SINGLE_EXPIRY</code>、<code>SVI_SURFACE</code>、<code>STALE_...</code>；PortfolioBook 空价格估值修复。</td>
+      <td>Layer3 内部 <code>.days</code> 让日内到期 tau 变成 0。</td>
+      <td>同一天剩余 17.5 小时，<code>(expiry - as_of).days</code> 为 0。</td>
+      <td>Layer5 adapter 自己计算市场 IV 散点，tau 使用 <code>total_seconds() / (365.25*24*60*60)</code>。</td>
+      <td>0DTE/日内到期合约可以正常反推 IV。</td>
     </tr>
     <tr>
-      <td><code>option_backtest_engine/option_engine/data/market_data.py</code></td>
-      <td>新增 contract multiplier 清洗逻辑，异常哨兵值回退为 <code>100.0</code>，保留原始值。</td>
+      <td>部分分钟没有足够新期权报价。</td>
+      <td>真实分钟数据稀疏，某些分钟没有可用于 IV 反推的 bid/ask/mid/last。</td>
+      <td>无持仓时记录 <code>SKIP_NO_L3_SURFACE</code>；已有上一次成功 surface 时使用 stale carry-forward，并把 health flag 标成 <code>STALE_SVI_SINGLE_EXPIRY</code> 或 <code>STALE_SVI_SURFACE</code>。</td>
+      <td>不造虚拟数据，同时保证持仓分钟可以继续估值和风控。</td>
     </tr>
     <tr>
-      <td><code>option_backtest_engine/tests/test_regression_layer5_fixes.py</code></td>
-      <td>新增单 expiry SVI 查询边界测试、multiplier 哨兵清洗测试；原有 portfolio、metrics、cost tests 继续覆盖。</td>
+      <td>持仓估值遇到空价格时报错。</td>
+      <td><code>mp=None</code> 时执行 <code>mp > 0</code>。</td>
+      <td>只有 <code>mp is not None and mp > 0</code> 时才计入市场价值。</td>
+      <td>缺报价不会制造价格，也不会让回测崩溃。</td>
     </tr>
   </table>
 
-  <h2>三、测试结果</h2>
-  <h3>1. 单元测试</h3>
-  <div class="note">
-    <code>python -m pytest tests -q</code><br>
-    <span class="ok">31 passed in 0.33s</span>
+  <h2>三、乘数 multiplier 的设计说明</h2>
+  <div class="panel">
+    <h3>问题背景</h3>
+    <p>本地 GC 数据中的 <code>contract_multiplier</code> 出现 <code>2147483647</code> / <code>2.147484e+09</code>。这个值接近 32 位整数最大值，明显不是黄金期货/期权的真实合约乘数，更像缺失值或上游哨兵值。如果直接使用，现金、名义金额、手续费、PnL 会被放大到天文量级。</p>
+    <h3>设计原则</h3>
+    <ol>
+      <li>不在执行、风控、组合账本里到处写特殊判断；乘数应在数据解析源头清洗。</li>
+      <li>清洗后的字段用于正式计算，原始字段保留在 <code>extra["raw_contract_multiplier"]</code> 中，便于审计和追溯。</li>
+      <li>当前数据品种是 GC，默认兜底乘数设为 <code>100.0</code>。这是品种经验兜底，不是通用品种配置。</li>
+      <li>异常判定采用保守边界：<code>None</code>、非正值、以及大于等于 <code>1_000_000</code> 的值，都被视作无效乘数。</li>
+    </ol>
+    <h3>实现位置</h3>
+    <pre>option_engine/data/market_data.py
+
+DEFAULT_CONTRACT_MULTIPLIER = 100.0
+MAX_REASONABLE_MULTIPLIER = 1_000_000.0
+
+def _contract_multiplier(row):
+    raw = _float_or_none(row, "contract_multiplier")
+    if raw is None or raw <= 0 or raw >= MAX_REASONABLE_MULTIPLIER:
+        return DEFAULT_CONTRACT_MULTIPLIER
+    return raw</pre>
+    <p>清洗后的 multiplier 被 <code>ExecutionEngine</code>、<code>PortfolioBook</code>、<code>RiskEngine</code>、<code>CostModel</code> 统一使用。原始乘数进入 <code>OptionQuote.extra</code> 和 <code>InstrumentBar.extra</code>。</p>
+    <h3>测试与效果</h3>
+    <p><code>test_parser_replaces_sentinel_contract_multiplier</code> 验证 <code>2147483647</code> 被清洗为 <code>100.0</code> 且原始值被保留。修复前完整回测出现 10^13 级别权益和费用；修复后 1 天分钟级回测最终权益为 <code>$2,715,816.50</code>，手续费为 <code>$230,000.00</code>，量级恢复正常。</p>
   </div>
 
-  <h3>2. 1 天分钟级真实 Layer3 链路回测</h3>
-  <div class="note">
-    <code>python run.py</code><br>
-    <span class="ok">运行成功。</span>
-  </div>
+  <h2>四、关键实现文件</h2>
   <table>
-    <tr><th>指标</th><th>结果</th><th>说明</th></tr>
-    <tr><td>回测周期</td><td>1259 ticks</td><td>使用分钟级数据，没有恢复日频 downsample。</td></tr>
-    <tr><td>成交笔数</td><td>428</td><td>完整链路可产生交易与成交。</td></tr>
-    <tr><td>起始权益</td><td>$1,000,000.00</td><td>使用配置初始资金。</td></tr>
-    <tr><td>最终权益</td><td>$2,715,816.50</td><td>修复 multiplier 后量级恢复，不再出现 10^13 级异常。</td></tr>
-    <tr><td>总 PnL</td><td>$1,715,816.50</td><td>该策略结果仍需业务侧评估合理性，不代表策略有效。</td></tr>
-    <tr><td>总手续费</td><td>$230,000.00</td><td>已按清洗后 multiplier 计算。</td></tr>
-    <tr><td>最大回撤</td><td>74.41%</td><td>策略波动很大，后续建议做风控参数校准。</td></tr>
-    <tr><td>输出文件</td><td><code>output/portfolio.csv</code>, <code>output/trades.csv</code></td><td>由本次回测生成。</td></tr>
+    <tr><th>文件</th><th>核心修改</th></tr>
+    <tr><td><code>option_engine/integrations/layer3_adapter.py</code></td><td>真实 Layer3 adapter、单 expiry SVI、日内 tau、IV 散点计算、Greeks 计算、Layer3 局部 stdout 抑制。</td></tr>
+    <tr><td><code>option_engine/backtest/engine.py</code></td><td>主回测循环、PortfolioBook、L3Facade、L4Facade、skip/stale surface、exit/hedge action 转订单。</td></tr>
+    <tr><td><code>option_engine/data/market_data.py</code></td><td>parquet 加载、snapshot 构造、contract multiplier 清洗。</td></tr>
+    <tr><td><code>option_engine/domain/models.py</code></td><td>核心 dataclass/enums，增加 <code>initial_equity</code>、<code>market_timezone</code>、<code>commission_multiplier</code>。</td></tr>
+    <tr><td><code>option_engine/execution/cost_model.py</code></td><td>手续费、滑点、成交价调整。</td></tr>
+    <tr><td><code>option_engine/risk/engine.py</code></td><td>pre-trade/post-trade 风控，订单 Greeks 纳入限额检查。</td></tr>
+    <tr><td><code>tests/test_regression_layer5_fixes.py</code></td><td>本轮关键修复的回归测试。</td></tr>
   </table>
 
-  <h2>四、Layer3 未改动检查</h2>
+  <h2>五、测试结果</h2>
+  <div class="panel">
+    <p><strong>单元测试：</strong><code>python -m pytest tests -q</code>，结果 <span class="ok">31 passed in 0.33s</span>。</p>
+    <p><strong>完整链路：</strong><code>python run.py</code>，结果 <span class="ok">运行成功</span>。</p>
+    <table>
+      <tr><th>指标</th><th>结果</th><th>说明</th></tr>
+      <tr><td>回测周期</td><td>1259 ticks</td><td>分钟级数据，未做日频 downsample。</td></tr>
+      <tr><td>成交笔数</td><td>428</td><td>策略、风控、执行、组合账本闭环运行。</td></tr>
+      <tr><td>起始权益</td><td>$1,000,000.00</td><td>来自 <code>EngineConfig.initial_cash</code>。</td></tr>
+      <tr><td>最终权益</td><td>$2,715,816.50</td><td>乘数清洗后量级恢复。</td></tr>
+      <tr><td>总 PnL</td><td>$1,715,816.50</td><td>策略收益仍需业务复核。</td></tr>
+      <tr><td>最大回撤</td><td>74.41%</td><td>风险较高，说明策略参数仍偏激进。</td></tr>
+      <tr><td>手续费</td><td>$230,000.00</td><td>按清洗后的 multiplier 和成本模型计算。</td></tr>
+    </table>
+  </div>
+
+  <h2>六、Layer3 未改动检查</h2>
   <ul>
-    <li><code>git diff -- OptionBackend/layer3</code>：无输出。</li>
-    <li>运行过程中 Python 曾在 Layer3 下生成 <code>__pycache__</code>，已删除。</li>
-    <li>本次源码修改点全部位于 <code>OptionBackend/layer5</code>。</li>
+    <li><code>git diff -- OptionBackend/layer3</code> 无输出。</li>
+    <li>本轮源码改动全部位于 <code>OptionBackend/layer5</code>。</li>
+    <li>运行中产生的 Layer3 <code>__pycache__</code> 已清理。</li>
+    <li>上传 GitHub 时路径为 <code>OptionBackend/heyuzhang_workspace/layer5</code>，没有覆盖同事的 <code>layer3</code>。</li>
   </ul>
 
-  <h2>五、当前仍需备注的风险</h2>
+  <h2>七、仍需备注的风险</h2>
   <ul>
-    <li><span class="warn">单 expiry 不是完整曲面：</span>只能查询拟合的那一个 expiry，不能拿它给其他 expiry 插 IV。</li>
-    <li><span class="warn">STALE surface 是可审计 carry-forward：</span>它不是虚拟数据，但代表当前分钟缺少足够新报价；报告/风控可后续统计 stale 占比。</li>
-    <li><span class="warn">GC 默认 multiplier=100 是根据品种经验的兜底：</span>如果未来接入其他品种，需要把默认乘数做成按品种配置。</li>
-    <li><span class="warn">策略收益和回撤仍偏激进：</span>代码链路已跑通，但策略参数、风险阈值和手续费模型仍需要业务校验。</li>
+    <li><span class="warn">单 expiry SVI 不是完整曲面：</span>只允许查询拟合的 expiry，不能用于其他 expiry 的 IV 插值。</li>
+    <li><span class="warn">stale surface 是可审计 carry-forward：</span>它不是虚拟数据，但代表该分钟新报价不足；后续报告可统计 stale 占比。</li>
+    <li><span class="warn">GC multiplier=100 是当前品种兜底：</span>若未来接入多品种，乘数应进入品种配置表。</li>
+    <li><span class="warn">策略结果不等于策略有效：</span>代码链路已跑通，但收益、回撤、手续费、风控阈值仍需业务侧验收。</li>
   </ul>
+</main>
 </body>
 </html>

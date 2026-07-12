@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Layer5 工作讲稿：期权回测引擎</title>
+  <style>
+    :root {
+      --bg:#f7f8fa; --paper:#ffffff; --ink:#172033; --muted:#5d677a; --line:#d7dde7;
+      --blue:#174ea6; --green:#0b6b3a; --amber:#9a5b00; --red:#9b1c1c; --soft:#eef2f7;
+    }
+    body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",Arial,sans-serif; line-height:1.66; }
+    main { max-width:1260px; margin:0 auto; padding:34px 26px 64px; }
+    h1 { font-size:31px; margin:0 0 10px; }
+    h2 { font-size:23px; margin:34px 0 12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+    h3 { font-size:18px; margin:24px 0 8px; }
+    p { margin:8px 0 12px; }
+    table { width:100%; border-collapse:collapse; background:var(--paper); margin:14px 0 22px; font-size:14px; }
+    th, td { border:1px solid var(--line); padding:9px 10px; vertical-align:top; }
+    th { background:var(--soft); text-align:left; }
+    code { background:var(--soft); padding:1px 5px; border-radius:4px; font-family:Consolas,"Courier New",monospace; }
+    pre { background:#101827; color:#f8fafc; padding:14px 16px; border-radius:8px; overflow:auto; line-height:1.5; }
+    .panel { background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:16px 18px; margin:14px 0; }
+    .meta { color:var(--muted); }
+    .tag { display:inline-block; border-radius:999px; padding:2px 8px; color:#fff; font-size:12px; font-weight:700; white-space:nowrap; }
+    .own { background:var(--blue); } .external { background:var(--green); } .note { background:var(--amber); } .risk { background:var(--red); }
+    .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+    .card { background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:14px; }
+    .card strong { display:block; font-size:24px; margin-bottom:3px; }
+    .flow { display:grid; grid-template-columns:1fr 46px 1fr 46px 1fr; gap:10px; align-items:stretch; margin:18px 0; }
+    .step { background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:12px; min-height:110px; }
+    .step strong { color:var(--blue); display:block; margin-bottom:6px; }
+    .arrow { display:flex; align-items:center; justify-content:center; font-size:24px; color:var(--muted); font-weight:700; }
+    .flow-break { grid-column:1 / -1; height:4px; }
+    .mini { font-size:13px; color:var(--muted); }
+    ul, ol { margin-top:6px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Layer5 工作讲稿：期权回测引擎</h1>
+  <p class="meta">展示范围：<code>OptionBackend/layer5/option_backtest_engine</code>。讲解顺序：先看完整文件架构，再看完整运行流程图，最后按流程图顺序解释每个文件在做什么。</p>
+
+  <section class="panel">
+    <h2>一、总览：Layer5 做什么</h2>
+    <p>Layer5 是期权系统中的回测层。它把行情数据、Layer3 的波动率曲面和 Greeks、Layer4 的因子信号、策略规则、风控、执行、组合账本、归因和报告串成一条完整的分钟级回测链路。</p>
+    <p>从业务角度看，Layer5 在每个分钟 tick 上回答：当前市场是什么，当前风险和信号是什么，策略要下什么单，风控是否允许，成交以后组合怎么变，最后整段回测表现如何。</p>
+    <div class="grid">
+      <div class="card"><strong>输入</strong><span>期货 parquet、期权 parquet、Layer3 能力、策略参数、风控参数</span></div>
+      <div class="card"><strong>处理</strong><span>逐分钟读行情、定价算风险、生成信号、构造订单、风控审批、模拟成交、组合记账</span></div>
+      <div class="card"><strong>输出</strong><span>组合历史、成交日志、风险快照、归因记录、绩效指标、CSV、HTML 报告</span></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>二、完整文件架构</h2>
+    <p>下面这棵树是当前 Layer5 可运行主线的完整文件架构。每个目录基本对应回测流水线上的一个职责。</p>
+    <pre>OptionBackend/layer5
+├─ option_backtest_engine/
+│  ├─ run.py                              # 回测启动入口
+│  ├─ README.md                           # 说明文档
+│  ├─ option_engine/
+│  │  ├─ __init__.py
+│  │  ├─ domain/
+│  │  │  ├─ __init__.py
+│  │  │  └─ models.py                     # 全系统统一数据对象
+│  │  ├─ data/
+│  │  │  ├─ __init__.py
+│  │  │  └─ market_data.py                # parquet 读取和 MarketSnapshot 生成
+│  │  ├─ integrations/
+│  │  │  ├─ __init__.py
+│  │  │  └─ layer3_adapter.py             # Layer5 对接同事 Layer3 的适配器
+│  │  ├─ pricing/
+│  │  │  ├─ __init__.py
+│  │  │  ├─ l3_minimal.py                 # 情景分析和 Black-76 fallback
+│  │  │  └─ l4_minimal.py                 # 当前最小 Layer4 因子/信号占位
+│  │  ├─ strategy/
+│  │  │  ├─ __init__.py
+│  │  │  ├─ engine.py                     # 策略原语编排器
+│  │  │  ├─ primitives.py                 # 选合约、过滤、构造、定数量、退出等原语
+│  │  │  └─ helpers.py                    # 策略辅助函数
+│  │  ├─ risk/
+│  │  │  ├─ __init__.py
+│  │  │  └─ engine.py                     # 现金、delta、vega、持仓数量风控
+│  │  ├─ execution/
+│  │  │  ├─ __init__.py
+│  │  │  ├─ fill_model.py                 # 成交价格模型
+│  │  │  ├─ cost_model.py                 # 手续费和滑点模型
+│  │  │  └─ engine.py                     # 订单执行编排
+│  │  ├─ backtest/
+│  │  │  ├─ __init__.py
+│  │  │  ├─ clock.py                      # 回测时钟
+│  │  │  ├─ lifecycle.py                  # 到期/结算生命周期处理
+│  │  │  ├─ state.py                      # 回测状态收集器
+│  │  │  └─ engine.py                     # 回测总调度中心
+│  │  ├─ attribution/
+│  │  │  ├─ __init__.py
+│  │  │  └─ engine.py                     # tick 级收益拆分记录
+│  │  └─ reports/
+│  │     ├─ __init__.py
+│  │     ├─ metrics.py                    # 绩效指标计算
+│  │     └─ export.py                     # summary 和 CSV 导出
+│  └─ tests/
+│     ├─ test_clock.py
+│     ├─ test_backtest_flow.py
+│     ├─ test_lifecycle.py
+│     ├─ test_strategy_primitives.py
+│     └─ test_regression_layer5_fixes.py
+├─ layer5_audit_report.html
+├─ layer5_change_report_from_feedback.html
+├─ layer5_fix_implementation_report.html
+└─ layer5_presentation_script.html</pre>
+  </section>
+
+  <section class="panel">
+    <h2>三、完整运行流程图</h2>
+    <p>这张图是 Layer5 从启动到输出结果的完整路线。后面的讲解会严格按这个顺序展开。</p>
+    <div class="flow">
+      <div class="step"><strong>1. run.py</strong>启动回测，读取配置，创建数据入口、策略和回测引擎。<br><span class="mini">入口函数：<code>main()</code></span></div>
+      <div class="arrow">→</div>
+      <div class="step"><strong>2. data/market_data.py</strong>读取 parquet，生成每一分钟的市场快照。<br><span class="mini">核心对象：<code>MarketDataPortal</code></span></div>
+      <div class="arrow">→</div>
+      <div class="step"><strong>3. backtest/engine.py</strong>回测总调度中心，逐分钟调度所有模块。<br><span class="mini">核心函数：<code>BacktestEngine.run()</code> / <code>_run_tick()</code></span></div>
+      <div class="flow-break"></div>
+      <div class="step"><strong>4. lifecycle.py</strong>先处理到期、结算等生命周期事件。<br><span class="mini">核心函数：<code>LifecycleEngine.handle()</code></span></div>
+      <div class="arrow">→</div>
+      <div class="step"><strong>5. layer3_adapter.py</strong>调用同事 Layer3，得到 SVI 曲面和 Greeks。<br><span class="mini">核心函数：<code>fit_surface()</code> / <code>portfolio_greeks()</code></span></div>
+      <div class="arrow">→</div>
+      <div class="step"><strong>6. l4_minimal.py</strong>把 IV、RV 转成方向信号。<br><span class="mini">核心函数：<code>FactorEngineMinimal.run()</code> / <code>SignalEngineMinimal.run()</code></span></div>
+      <div class="flow-break"></div>
+      <div class="step"><strong>7. strategy</strong>把方向信号变成具体期权订单。<br><span class="mini">核心函数：<code>StrategyEngine.step()</code></span></div>
+      <div class="arrow">→</div>
+      <div class="step"><strong>8. risk</strong>检查现金、delta、vega 和持仓数量。<br><span class="mini">核心函数：<code>pre_trade_check()</code></span></div>
+      <div class="arrow">→</div>
+      <div class="step"><strong>9. execution</strong>模拟成交，加入手续费和滑点。<br><span class="mini">核心函数：<code>ExecutionEngine.execute()</code></span></div>
+      <div class="flow-break"></div>
+      <div class="step"><strong>10. PortfolioBook</strong>把成交写进现金、持仓、均价和 PnL。<br><span class="mini">位置：<code>backtest/engine.py</code></span></div>
+      <div class="arrow">→</div>
+      <div class="step"><strong>11. attribution/state</strong>记录收益拆分，保存每个 tick 的状态。<br><span class="mini">文件：<code>attribution/engine.py</code> / <code>backtest/state.py</code></span></div>
+      <div class="arrow">→</div>
+      <div class="step"><strong>12. reports</strong>计算绩效，导出 summary、trades.csv、portfolio.csv。<br><span class="mini">文件：<code>metrics.py</code> / <code>export.py</code></span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>四、按流程图顺序讲解每个文件</h2>
+
+    <h3>1. <code>run.py</code>：回测启动入口</h3>
+    <p><code>run.py</code> 是整条链路的总开关。它不做复杂金融计算，而是负责把所有组件组装起来：读取 futures/options parquet，创建 <code>MarketDataPortal</code>，创建策略组件，创建 <code>EngineConfig</code>，最后启动 <code>BacktestEngine.run()</code>。</p>
+    <p>当前策略配置在这里完成：用 <code>ATMUniverse</code> 找 ATM call/put，用 <code>LiquidityFilter</code> 做流动性过滤，用 <code>Bridge</code> 把 L4 的 underlying 级别信号映射到具体期权，用 <code>StraddleConstructor</code> 构造 straddle，用 <code>VegaSizer</code> 定数量，用 <code>IVRevertExit</code> 做退出。</p>
+
+    <h3>2. <code>data/market_data.py</code>：数据入口</h3>
+    <p><code>market_data.py</code> 是整个 Layer5 的数据底座。<code>load_parquet_folder()</code> 被 <code>run.py</code> 调用，用来读取本地 parquet。读进来的 DataFrame 会被交给 <code>MarketDataPortal</code>。</p>
+    <p><code>MarketDataPortal.trading_calendar()</code> 被 <code>BacktestEngine.run()</code> 调用，用来生成全部分钟 tick。<code>MarketDataPortal.get_market_snapshot(ts)</code> 被 <code>BacktestEngine._run_tick()</code> 在每一分钟调用，用来生成当前分钟的 <code>MarketSnapshot</code>。这个快照之后会传给 Layer3、Layer4、策略、风控、执行和组合估值。</p>
+    <p>这里还做了一个重要的数据清洗：原始数据中 <code>contract_multiplier=2147483647</code> 被识别为异常哨兵值，当前 GC 默认回退为 <code>100.0</code>，原始值保留在 <code>raw_contract_multiplier</code> 里，方便审计。</p>
+
+    <h3>3. <code>backtest/engine.py</code>：回测总调度中心</h3>
+    <p><code>backtest/engine.py</code> 是 Layer5 最核心的文件。<code>BacktestEngine.run()</code> 负责循环所有 tick；<code>BacktestEngine._run_tick()</code> 负责单个 tick 内部所有步骤的顺序。</p>
+    <p>它不是所有计算都自己做，而是像一个调度员：先让 data 给出市场快照，再让 lifecycle 处理到期，再让 L3 生成曲面和 Greeks，再让 L4 生成因子和信号，再让 strategy 生成订单，再让 risk 审批订单，再让 execution 模拟成交，再让 PortfolioBook 记账，最后让 attribution 和 state 保存结果。</p>
+
+    <h3>4. <code>backtest/lifecycle.py</code>：生命周期处理</h3>
+    <p>在每个 tick 正式生成新订单前，系统先检查已有持仓是否到期。<code>LifecycleEngine.handle()</code> 被 <code>BacktestEngine._run_tick()</code> 调用。它内部调用 <code>ExpirationHandler</code>，按市场时区判断期权是否到期，并计算到期现金流、生命周期事件和持仓移除。</p>
+    <p>这一步放在前面，是因为到期结算会改变现金和持仓。如果先下单再处理到期，组合状态会错。</p>
+
+    <h3>5. <code>integrations/layer3_adapter.py</code>：Layer3 翻译官</h3>
+    <p><code>layer3_adapter.py</code> 是 Layer5 和同事 Layer3 之间的适配器。Layer5 自己的数据对象叫 <code>MarketSnapshot</code>、<code>OptionQuote</code>、<code>InstrumentBar</code>；同事 Layer3 需要的是用于 SVI 拟合和 Black76 Greeks 的 quotes、forwards、VanillaOption 等对象。adapter 的作用就是在两套格式之间翻译。</p>
+    <p><code>L3Facade.run_all()</code> 会调用 <code>Layer3Adapter.fit_surface()</code>，得到 SVI 曲面。如果有两个及以上 expiry，就形成完整 surface；如果只有一个 expiry，就形成单 expiry SVI 曲线，并且只允许查询这个 expiry。随后 <code>portfolio_greeks()</code> 会调用同事 Layer3 的 <code>Black76AnalyticEngine</code> 计算当前组合 Greeks。</p>
+    <p>这一步的产出是 <code>VolSurfaceSnapshot</code> 和 <code>PortfolioGreeksSnapshot</code>，后面 L4、风控、策略定数量都要用。</p>
+
+    <h3>6. <code>pricing/l4_minimal.py</code>：当前最小 Layer4 因子/信号</h3>
+    <p>正式架构里 Layer4 应该由 Layer4 同事负责。当前 <code>l4_minimal.py</code> 是 Layer5 为了跑通完整链路做的最小占位。它不下单，也不选具体期权，只做一件事：判断某个 underlying 的波动率是偏贵、偏便宜，还是没有明显机会。</p>
+    <p><code>FactorEngineMinimal.run()</code> 会用标的最近价格计算 RV，也就是 realized volatility；再从 Layer3 surface 中查询 ATM IV；然后计算 <code>iv_rv_spread = ATM IV - RV</code>。<code>SignalEngineMinimal.run()</code> 再把这个 spread 转成信号：spread 大于阈值就是 <code>sell_vol</code>，小于负阈值就是 <code>buy_vol</code>，否则是 <code>neutral</code>。</p>
+    <pre>例子：
+GC 当前价格 = 4630
+Layer3 surface 查到 ATM IV = 36%
+L4 用最近分钟价格算出来 RV = 28%
+
+iv_rv_spread = 36% - 28% = 8%
+
+如果 enter 阈值是 3%，那么 8% > 3%，L4 生成：
+SignalSnapshot = {
+  GC_underlying_id: {
+    "signal": -1.0,
+    "reason": "sell_vol:0.0800>0.03"
+  }
+}
+
+这个信号的意思是：
+GC 这个标的的期权隐含波动率相对最近真实波动率偏贵，倾向卖波动率。</pre>
+    <p>这里的信号还是 underlying 级别，它不是具体期权订单。L4 不知道卖哪张 call、哪张 put，也不知道卖几张；这些由后面的 strategy 完成。</p>
+
+    <h3>7. <code>strategy/engine.py</code>、<code>strategy/primitives.py</code>、<code>strategy/helpers.py</code>：把信号落成订单</h3>
+    <p>strategy 模块负责把 L4 的方向信号变成具体可以执行的订单。它的主函数是 <code>StrategyEngine.step(ctx, portfolio)</code>，由 <code>BacktestEngine._run_tick()</code> 调用。</p>
+    <p>这一步的顺序是：<code>ATMUniverse</code> 先从市场里找每个标的最接近 ATM 的 call 和 put；<code>LiquidityFilter</code> 过滤掉 bid/ask 无效或价差过大的合约；<code>run.py::Bridge.evaluate()</code> 把 L4 按 underlying 给出的信号贴到具体期权合约上；<code>StraddleConstructor</code> 根据 sell_vol 或 buy_vol 构造 straddle 订单；<code>VegaSizer</code> 决定数量；<code>IVRevertExit</code> 生成退出动作；<code>NoHedge</code> 当前返回空对冲动作。</p>
+    <pre>继续上面的 GC 例子：
+L4 给出：
+GC_underlying_id 的 signal = -1.0，含义是 sell_vol
+
+strategy 处理：
+1. ATMUniverse 找到 GC 最接近 ATM 的 call 和 put
+2. LiquidityFilter 确认两张期权都有有效 bid/ask，价差不过大
+3. Bridge 把 GC 的 signal=-1.0 映射到这两张具体期权上
+4. StraddleConstructor 看到 signal=-1.0，构造：
+   SELL ATM call
+   SELL ATM put
+5. VegaSizer 根据目标 vega 决定 quantity
+
+最终得到：
+StrategyDecision.order_proposals = [卖 call 订单, 卖 put 订单]</pre>
+    <p><code>helpers.py</code> 是策略辅助函数库，里面放选到期日、选 strike、找高 IV、选 OTM、判断 roll、判断 hedge、按保证金预算数量等工具函数。它不直接被回测主引擎调用，而是服务于 strategy primitives。</p>
+
+    <h3>8. <code>risk/engine.py</code>：风控审批</h3>
+    <p>订单生成以后不会直接成交，而是先进入 <code>RiskEngine.pre_trade_check()</code>。当前风控包括买方现金检查、delta exposure limit、vega exposure limit、每个 underlying 下期权持仓数量上限。</p>
+    <p>delta 可以理解为组合对标的价格方向的敏感度；vega 可以理解为组合对隐含波动率变化的敏感度。订单生成后，<code>L3Facade.attach_order_greeks()</code> 会先给订单计算 Greeks，风控再把已有持仓 Greeks 和新订单 Greeks 相加，判断成交以后是否超限。当前默认 delta/vega 上限是无限大，配置成具体数字后才会真正卡单。</p>
+    <p>每个 underlying 的持仓数量上限不是限制买多少期货，而是限制同一个标的下面挂着的期权总张数。例如 GC underlying 下所有期权持仓加起来不能超过 <code>max_position_per_underlying</code>。</p>
+
+    <h3>9. <code>execution/engine.py</code>、<code>fill_model.py</code>、<code>cost_model.py</code>：模拟成交</h3>
+    <p>风控通过的订单进入 execution。<code>ExecutionEngine.execute()</code> 被 <code>BacktestEngine._run_tick()</code> 调用。它内部先用 <code>FillModel.fill()</code> 根据 bid/ask/mid 生成原始成交，再用 <code>CostModel.apply()</code> 加入手续费和滑点。</p>
+    <p>买单优先按 ask 成交，卖单优先按 bid 成交。如果没有有效报价，订单不会成交。成本模型会把滑点反映到成交价里，也会把手续费写入 <code>Fill.fee</code>。最终产出是 <code>Fill</code> 列表。</p>
+
+    <h3>10. <code>backtest/engine.py::PortfolioBook</code>：组合记账</h3>
+    <p>成交以后，系统要更新账户。<code>PortfolioBook.apply_fills()</code> 负责把成交写进组合账本：买入会扣现金，卖出会加现金；同方向加仓会更新均价；反方向成交会减仓、平仓或反手；平仓部分会进入已实现 PnL。</p>
+    <p>它还会根据当前市场价格计算持仓市值，形成新的 <code>PortfolioState</code>。这个新的组合状态会进入下一个 tick，所以组合可以跨分钟、跨日延续。</p>
+
+    <h3>11. <code>attribution/engine.py</code> 和 <code>backtest/state.py</code>：记录这一分钟发生了什么</h3>
+    <p><code>AttributionEngine.record()</code> 记录每个 tick 的收益拆分，包括总 PnL、交易 PnL、生命周期 PnL、未实现市值变化、手续费、滑点、成交数。它当前是内部记录，不会单独导出成 attribution CSV 或 HTML。</p>
+    <p><code>BacktestState.save_snapshot()</code> 保存每个 tick 的组合、风险、成交、归因和生命周期日志。回测结束后，<code>BacktestState.to_result()</code> 把这些历史打包成 <code>BacktestResult</code>。</p>
+
+    <h3>12. <code>reports/metrics.py</code> 和 <code>reports/export.py</code>：输出结果</h3>
+    <p>回测结束后，<code>run.py</code> 调用 <code>compute_metrics(result)</code> 计算起始权益、最终权益、总 PnL、收益率、最大回撤、夏普、波动率、手续费和滑点。</p>
+    <p><code>export.py</code> 负责输出结果：<code>generate_summary_text()</code> 生成控制台摘要，<code>export_trades_csv()</code> 生成 <code>output/trades.csv</code>，<code>export_portfolio_csv()</code> 生成 <code>output/portfolio.csv</code>。当前代码里也有 <code>export_metrics_json()</code>，但主入口还没有调用它。</p>
+  </section>
+
+  <section class="panel">
+    <h2>五、一句话总结整条链路</h2>
+    <p><code>run.py</code> 启动回测，<code>market_data.py</code> 提供每分钟市场快照，<code>backtest/engine.py</code> 作为总调度中心依次调用生命周期处理、Layer3、Layer4、策略、风控、执行、组合账本、归因和报告模块，最后生成完整的回测结果。</p>
+    <p>更通俗地讲：先拿到这一分钟的市场数据；用 Layer3 算波动率曲面和 Greeks；用当前最小 Layer4 判断波动率贵不贵；策略把判断变成具体订单；风控决定能不能下；执行模块模拟成交；组合账本更新现金、持仓和 PnL；最后归因和报告模块记录并输出结果。</p>
+  </section>
+</main>
+</body>
+</html>
