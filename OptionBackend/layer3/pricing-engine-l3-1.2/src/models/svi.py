@@ -194,6 +194,8 @@ class SVIVolSurface(VolSurface):
         for name, interp in self._interpolators.items():
             try:
                 val = float(interp(tau))
+                if np.isnan(val):
+                    raise ValueError
             except ValueError:
                 # 超出插值域 → 用最近边界值
                 if tau <= self._sorted_taus[0]:
@@ -219,7 +221,7 @@ class SVIVolSurface(VolSurface):
 
     def vol(self, strike: float, expiry: datetime) -> float:
         tau = self._tau(expiry)
-        forward = self._forward_at(expiry)
+        forward = self.forward_at(expiry)
         k = np.log(strike / forward)
 
         # 检查是否精确命中某个已有切片
@@ -250,7 +252,7 @@ class SVIVolSurface(VolSurface):
         for expiry in unique_expiries:
             mask = expiries == expiry
             tau = self._tau(expiry)
-            forward = self._forward_at(expiry)
+            forward = self.forward_at(expiry)
             ks = np.log(strikes[mask] / forward)
 
             # 查找或插值切片
@@ -279,7 +281,7 @@ class SVIVolSurface(VolSurface):
 
         for j, expiry in enumerate(expiries):
             tau = self._tau(expiry)
-            forward = self._forward_at(expiry)
+            forward = self.forward_at(expiry)
             ks = np.log(strikes / forward)
 
             slice_matched = None
@@ -318,7 +320,7 @@ class SVIVolSurface(VolSurface):
         virtual = self._interpolate_slice(tau)
         return virtual.atm_vol()
 
-    def _forward_at(self, expiry: datetime) -> float:
+    def forward_at(self, expiry: datetime) -> float:
         """查询某个到期日的远期价格（线性插值）。"""
         tau = self._tau(expiry)
         if tau <= self._sorted_taus[0]:

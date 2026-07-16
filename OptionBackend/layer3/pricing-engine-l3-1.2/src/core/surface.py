@@ -121,3 +121,16 @@ class VolSurface(ABC):
             ATM 隐含波动率
         """
         ...
+
+    @abstractmethod
+    def forward_at(self, expiry: datetime) -> float:
+        """
+        查询某到期日对应的远期价格。
+
+        Args:
+            expiry: 到期日
+
+        Returns:
+            远期价格
+        """
+        ...
