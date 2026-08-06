@@ -13,10 +13,16 @@ class Black76AnalyticEngine(PricingEngine):
         self.dividend = dividend
 
     
-    def calculate(self, instrument: VanillaOption, market_data: dict,surface:VolSurface,time:Optional[datetime] = None) -> GreeksSnapshot:
-        #print(instrument)
-        sigma=surface.vol(instrument.strike,instrument.expiry)
-        #print(sigma)
+    def calculate(self, instrument: VanillaOption, market_data: dict, surface: VolSurface = None, time: Optional[datetime] = None) -> GreeksSnapshot:
+        if surface is not None:
+            sigma = surface.vol(instrument.strike, instrument.expiry)
+        elif "volatility" in market_data and market_data["volatility"] is not None:
+            sigma = market_data["volatility"]
+        else:
+            vol_surface = market_data.get("vol_surface")
+            if vol_surface is None:
+                raise ValueError("market_data must contain either 'volatility' or 'vol_surface'")
+            sigma = vol_surface.vol(instrument.strike, instrument.expiry)
         rate_1 = market_data.get("rate", self.rate)
         
         result = black76_analytic_price(

@@ -351,7 +351,7 @@ class IVAnalysisEngine:
                 "rate": self._rate,
             }
             try:
-                greeks = self._pricing_engine.calculate(instrument, market_data)
+                greeks = self._pricing_engine.calculate(instrument, market_data, surface)
             except Exception:
                 return None
 
@@ -386,7 +386,7 @@ class IVAnalysisEngine:
         )
         market_data = {"forward": forward, "volatility": sigma_final, "rate": self._rate}
         try:
-            final_greeks = self._pricing_engine.calculate(instrument, market_data)
+            final_greeks = self._pricing_engine.calculate(instrument, market_data, surface)
         except Exception:
             return None
         if abs(abs(final_greeks.delta) - target_delta) > tol * 10:
